@@ -1,37 +1,126 @@
-"""Appeals & Recourse Agent (ADK 2.0 + Gemini Flash).
+"""Appeals & Recourse Agent (`google-genai` Flash + numeric grounding guardrail).
 
 Never invents account-recovery advice: translates the exact verified Engine B
 intervention vector and SCM DAG residuals into a plain-language merchant recovery card.
+Every LLM-authored headline/summary is checked against Engine B's numeric facts before
+receiving `verified_guarantee: True`.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import time
+from collections.abc import Callable
 from typing import Any
 
+from causalbound.guardrails import AppealsCardTextOutput, verify_appeals_card_grounding
 from causalbound.telemetry import trace_genai_span
 
 FAST_MODEL = os.environ.get("CAUSALBOUND_FAST_MODEL", "gemini-3.8-flash")
+LLMCaller = Callable[[str, str, str], tuple[str, int, int]]
 
 
 class AppealsRecourseAgent:
     """Translates exact Engine B counterfactuals into grounded merchant recovery cards."""
 
-    def __init__(self, model_name: str = FAST_MODEL) -> None:
+    def __init__(
+        self,
+        model_name: str = FAST_MODEL,
+        *,
+        max_retries: int = 2,
+        retry_backoff_sec: float = 0.2,
+        timeout_sec: float = 15.0,
+        llm_caller: LLMCaller | None = None,
+    ) -> None:
         self.model_name = model_name
+        self.max_retries = max_retries
+        self.retry_backoff_sec = retry_backoff_sec
+        self.timeout_sec = timeout_sec
         self._api_key = os.environ.get("GOOGLE_API_KEY") or os.environ.get("GEMINI_API_KEY")
+        self._llm_caller = llm_caller
+
+    def _has_live_backend(self) -> bool:
+        return self._llm_caller is not None or bool(self._api_key)
+
+    def _call_gemini_json(self, model: str, system_prompt: str, user_prompt: str) -> tuple[str, int, int]:
+        if self._llm_caller is not None:
+            return self._llm_caller(model, system_prompt, user_prompt)
+
+        from google import genai  # type: ignore[import-not-found]
+        from google.genai import types  # type: ignore[import-not-found]
+
+        client = genai.Client(
+            api_key=self._api_key,
+            http_options=types.HttpOptions(timeout=int(self.timeout_sec * 1000)),
+        )
+        resp = client.models.generate_content(
+            model=model,
+            contents=user_prompt,
+            config=types.GenerateContentConfig(
+                system_instruction=system_prompt,
+                response_mime_type="application/json",
+                temperature=0.1,
+            ),
+        )
+        text = resp.text or "{}"
+        usage = getattr(resp, "usage_metadata", None)
+        in_tok = int(getattr(usage, "prompt_token_count", 0) or len(user_prompt.split()) * 2)
+        out_tok = int(getattr(usage, "candidates_token_count", 0) or len(text.split()) * 2)
+        return text, in_tok, out_tok
+
+    def _call_with_retry(self, system_prompt: str, user_prompt: str) -> tuple[str, int, int, int]:
+        last_err: Exception | None = None
+        for attempt in range(self.max_retries + 1):
+            try:
+                text, in_tok, out_tok = self._call_gemini_json(
+                    self.model_name, system_prompt, user_prompt
+                )
+                return text, in_tok, out_tok, attempt
+            except Exception as exc:
+                last_err = exc
+                if attempt < self.max_retries and self.retry_backoff_sec > 0:
+                    time.sleep(self.retry_backoff_sec * (2**attempt))
+        assert last_err is not None
+        raise last_err
+
+    @staticmethod
+    def _build_template_copy(
+        rec: dict[str, Any],
+        steps_human: list[str],
+        greedy: dict[str, Any] | None,
+    ) -> tuple[str, str]:
+        headline = (
+            f"Verified {len(steps_human)}-Step Recovery Path "
+            f"(Risk {rec['initial_risk_score']:.3f} -> {rec['counterfactual_risk_score']:.3f})"
+        )
+        cf = rec["counterfactual_features"]
+        savings_note = ""
+        if greedy and greedy.get("cost_savings_vs_greedy") is not None and greedy["cost_savings_vs_greedy"] > 0:
+            savings_note = (
+                f" Coupled optimization saved {greedy['cost_savings_vs_greedy']:.2f} cost units "
+                "compared to single-lever 1D recourse."
+            )
+        elif greedy and not greedy.get("feasible"):
+            savings_note = " Single-lever 1D recourse is infeasible for this account."
+        causal_summary = (
+            f"Executing these steps lowers effective risk ratio to {cf['effective_risk_ratio']:.3f} "
+            f"and raises liquidity coverage to {cf['liquidity_coverage_index']:.3f}, clearing the "
+            f"{rec['threshold']:.2f} slice threshold at globally optimal cost {rec['total_cost']:.2f}."
+            + savings_note
+        )
+        return headline, causal_summary
 
     def explain_recourse(self, recourse_payload: dict[str, Any]) -> dict[str, Any]:
         rec = recourse_payload["recourse"]
         greedy = recourse_payload.get("greedy_1d_baseline")
+        prompt_version = "inline-v1"
 
         with trace_genai_span("appeals_agent", self.model_name, "draft_recovery_card") as metrics:
+            metrics["prompt_version"] = prompt_version
             status = rec["audit_status"]
             if status == "FAILED_AUDIT":
-                metrics["input_tokens"] = 90
-                metrics["output_tokens"] = 45
-                metrics["ttft_ms"] = 3.1
+                metrics["used_fallback"] = True
                 return {
                     "merchant_id": rec["merchant_id"],
                     "headline": "Automated Recourse Unavailable — Escalated to Risk Officer",
@@ -41,12 +130,12 @@ class AppealsRecourseAgent:
                         f"({rec['initial_risk_score']:.3f}) below slice threshold ({rec['threshold']:.2f})."
                     ),
                     "verified_guarantee": False,
+                    "grounded_by": "template",
+                    "prompt_version": prompt_version,
                 }
 
             if status == "ALREADY_APPROVED":
-                metrics["input_tokens"] = 70
-                metrics["output_tokens"] = 35
-                metrics["ttft_ms"] = 2.8
+                metrics["used_fallback"] = True
                 return {
                     "merchant_id": rec["merchant_id"],
                     "headline": "Account Already Within Approved Risk Threshold",
@@ -56,6 +145,8 @@ class AppealsRecourseAgent:
                         f"threshold ({rec['threshold']:.2f})."
                     ),
                     "verified_guarantee": True,
+                    "grounded_by": "template",
+                    "prompt_version": prompt_version,
                 }
 
             actions = rec["actions"]
@@ -81,69 +172,74 @@ class AppealsRecourseAgent:
                     f"(total hold: {rec['counterfactual_features']['settlement_hold_days']} days)."
                 )
 
-            if self._api_key:
-                from google import genai  # type: ignore[import-not-found]
-                from google.genai import types  # type: ignore[import-not-found]
+            tpl_headline, tpl_summary = self._build_template_copy(rec, steps_human, greedy)
+            grounded_by = "template"
+            headline = tpl_headline
+            causal_summary = tpl_summary
+            guardrail_issues: list[str] = []
 
-                client = genai.Client(api_key=self._api_key)
-                prompt = (
-                    "Draft a concise, empathetic merchant recovery card JSON with keys: "
-                    "headline (str), causal_summary (str). Use ONLY these exact verified facts:\n"
-                    + json.dumps(
-                        {
-                            "merchant_id": rec["merchant_id"],
-                            "initial_risk_score": rec["initial_risk_score"],
-                            "counterfactual_risk_score": rec["counterfactual_risk_score"],
-                            "threshold": rec["threshold"],
-                            "steps": steps_human,
-                            "total_cost": rec["total_cost"],
-                        },
-                        indent=2,
+            if self._has_live_backend():
+                sys_prompt = (
+                    "Draft a concise, empathetic merchant recovery card as strict JSON with exact keys: "
+                    "headline (str), causal_summary (str). Use ONLY the exact numeric facts supplied; "
+                    "never round arbitrarily or invent new numbers."
+                )
+                user_prompt = json.dumps(
+                    {
+                        "merchant_id": rec["merchant_id"],
+                        "initial_risk_score": rec["initial_risk_score"],
+                        "counterfactual_risk_score": rec["counterfactual_risk_score"],
+                        "threshold": rec["threshold"],
+                        "steps": steps_human,
+                        "total_cost": rec["total_cost"],
+                        "counterfactual_features": rec["counterfactual_features"],
+                        "greedy_savings": greedy.get("cost_savings_vs_greedy") if greedy else None,
+                    },
+                    indent=2,
+                )
+                try:
+                    raw_text, in_tok, out_tok, retries = self._call_with_retry(
+                        sys_prompt, user_prompt
                     )
-                )
-                resp = client.models.generate_content(
-                    model=self.model_name,
-                    contents=prompt,
-                    config=types.GenerateContentConfig(
-                        response_mime_type="application/json",
-                        temperature=0.1,
-                    ),
-                )
-                parsed = json.loads(resp.text or "{}")
-                usage = getattr(resp, "usage_metadata", None)
-                metrics["input_tokens"] = int(getattr(usage, "prompt_token_count", 140) or 140)
-                metrics["output_tokens"] = int(getattr(usage, "candidates_token_count", 80) or 80)
-                headline = str(parsed.get("headline", "Verified Account Recovery Path"))
-                causal_summary = str(parsed.get("causal_summary", ""))
+                    metrics["input_tokens"] = in_tok
+                    metrics["output_tokens"] = out_tok
+                    metrics["retry_count"] = retries
+
+                    parsed = AppealsCardTextOutput.model_validate(json.loads(raw_text))
+                    is_grounded, offending = verify_appeals_card_grounding(
+                        parsed.headline,
+                        parsed.causal_summary,
+                        recourse_payload,
+                        num_steps=len(steps_human),
+                    )
+                    if is_grounded:
+                        headline = parsed.headline
+                        causal_summary = parsed.causal_summary
+                        grounded_by = "llm_verified"
+                    else:
+                        guardrail_issues = offending
+                        grounded_by = "llm_rejected_fallback"
+                        metrics["guardrail_rejected"] = True
+                        metrics["used_fallback"] = True
+                        metrics["failure_reason"] = f"ungrounded_numbers: {offending[:5]}"
+                except Exception as exc:
+                    grounded_by = "error_fallback"
+                    metrics["used_fallback"] = True
+                    metrics["guardrail_rejected"] = isinstance(exc, (ValueError, json.JSONDecodeError))
+                    metrics["failure_reason"] = f"{type(exc).__name__}: {exc}"[:200]
             else:
-                metrics["input_tokens"] = 135
-                metrics["output_tokens"] = 85
-                metrics["ttft_ms"] = 3.8
-                headline = (
-                    f"Verified {len(steps_human)}-Step Recovery Path "
-                    f"(Risk {rec['initial_risk_score']:.3f} -> {rec['counterfactual_risk_score']:.3f})"
-                )
-                cf = rec["counterfactual_features"]
-                savings_note = ""
-                if greedy and greedy.get("cost_savings_vs_greedy") is not None and greedy["cost_savings_vs_greedy"] > 0:
-                    savings_note = (
-                        f" Coupled optimization saved {greedy['cost_savings_vs_greedy']:.2f} cost units "
-                        "compared to single-lever 1D recourse."
-                    )
-                elif greedy and not greedy.get("feasible"):
-                    savings_note = " Single-lever 1D recourse is infeasible for this account."
-                causal_summary = (
-                    f"Executing these steps lowers effective risk ratio to {cf['effective_risk_ratio']:.3f} "
-                    f"and raises liquidity coverage to {cf['liquidity_coverage_index']:.3f}, clearing the "
-                    f"{rec['threshold']:.2f} slice threshold at globally optimal cost {rec['total_cost']:.2f}."
-                    + savings_note
-                )
+                metrics["used_fallback"] = True
 
-            return {
+            card: dict[str, Any] = {
                 "merchant_id": rec["merchant_id"],
                 "headline": headline,
                 "action_steps": steps_human,
                 "causal_summary": causal_summary,
                 "verified_guarantee": True,
+                "grounded_by": grounded_by,
+                "prompt_version": prompt_version,
                 "dag_residuals": rec["dag_residuals"],
             }
+            if guardrail_issues:
+                card["guardrail_issues"] = guardrail_issues
+            return card

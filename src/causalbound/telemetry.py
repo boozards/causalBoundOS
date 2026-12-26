@@ -23,10 +23,10 @@ from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor, SpanExporter, SpanExportResult
 
-# Approximate per-1M-token pricing USD (externalized for benchmark cost accounting)
+# Current published per-1M-token pricing USD (input, output)
 MODEL_PRICING_PER_1M: dict[str, tuple[float, float]] = {
-    "gemini-3.8-flash": (0.15, 0.60),
-    "gemini-3.1-pro": (1.25, 5.00),
+    "gemini-3.8-flash": (0.75, 3.75),
+    "gemini-3.1-pro-preview": (2.00, 12.00),
 }
 
 
@@ -172,13 +172,19 @@ def trace_genai_span(
     model_name: str,
     operation: str = "generate_content",
 ) -> Iterator[dict[str, Any]]:
-    """Record gen_ai.* semantic conventions including TTFT, tokens/sec, and cost."""
+    """Record gen_ai.* semantic conventions including TTFT, tokens/sec, cost, and guardrails."""
     tracer = init_telemetry()
     metrics: dict[str, Any] = {
         "input_tokens": 0,
         "output_tokens": 0,
         "ttft_ms": 0.0,
         "escalated": False,
+        "prompt_version": "",
+        "prompt_sha256": "",
+        "used_fallback": False,
+        "guardrail_rejected": False,
+        "retry_count": 0,
+        "failure_reason": "",
     }
     t0 = time.perf_counter()
     with tracer.start_as_current_span(f"gen_ai.{agent_name}.{operation}") as span:
@@ -203,3 +209,14 @@ def trace_genai_span(
             span.set_attribute("gen_ai.client.tokens_per_sec", round(tps, 2))
             span.set_attribute("gen_ai.usage.cost_usd", cost_usd)
             span.set_attribute("causalbound.escalated_to_pro", bool(metrics.get("escalated", False)))
+            span.set_attribute("causalbound.used_fallback", bool(metrics.get("used_fallback", False)))
+            span.set_attribute(
+                "causalbound.guardrail_rejected", bool(metrics.get("guardrail_rejected", False))
+            )
+            span.set_attribute("causalbound.retry_count", int(metrics.get("retry_count", 0)))
+            if metrics.get("prompt_version"):
+                span.set_attribute("gen_ai.prompt.version", str(metrics["prompt_version"]))
+            if metrics.get("prompt_sha256"):
+                span.set_attribute("gen_ai.prompt.sha256", str(metrics["prompt_sha256"]))
+            if metrics.get("failure_reason"):
+                span.set_attribute("causalbound.failure_reason", str(metrics["failure_reason"]))
