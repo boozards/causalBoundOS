@@ -58,9 +58,36 @@ export interface PolicyProposal {
     executive_summary: string;
     recommended_lever: string | null;
     tradeoff_analysis: string[];
+    grounded_by?: string;
+    prompt_version?: string;
   } | null;
+  prompt_version?: string;
+  compile_mode?: string;
+  cited_sources?: string[];
   approved_by: string | null;
+  reviewer_notes?: string;
   deployed_at_utc: string | null;
+}
+
+export interface LedgerEntry {
+  version: number;
+  proposal_id: string;
+  deployed_at_utc: string;
+  approved_by: string;
+  total_loss_cents: number;
+  total_fp: number;
+  global_tpr_spread: number;
+  selected_thresholds: Record<string, number>;
+  compiled_spec?: Record<string, unknown>;
+}
+
+export interface LedgerDiff {
+  from_version: number;
+  to_version: number;
+  loss_delta_cents: number;
+  fp_delta: number;
+  tpr_spread_delta: number;
+  threshold_deltas: Record<string, number>;
 }
 
 export interface MerchantFeatures {
@@ -112,6 +139,9 @@ export interface RecourseSolveResponse {
     action_steps: string[];
     causal_summary: string;
     verified_guarantee: boolean;
+    grounded_by?: "template" | "llm_verified" | "llm_rejected_fallback" | "error_fallback";
+    prompt_version?: string;
+    guardrail_issues?: string[];
   };
 }
 
@@ -143,15 +173,18 @@ export interface BenchmarkReport {
   mode: string;
   policy_scenarios: number;
   recourse_cases: number;
-  v1_pure_llm: {
+  v1_baseline: {
     policy_violation_rate_pct: number;
+    uniform_feasible_scenarios: number | null;
     recourse_infeasible_rate_pct: number;
     combined_violation_rate_pct: number;
+    mean_policy_gap_vs_feasible_pct: number | null;
+    mean_recourse_cost_gap_pct: number;
     mean_optimality_gap_pct: number;
-    p95_latency_ms: number;
-    avg_ttft_ms: number;
-    avg_tokens_per_sec: number;
-    avg_cost_per_policy_update_usd: number;
+    p95_latency_ms: number | null;
+    avg_ttft_ms: number | null;
+    avg_tokens_per_sec: number | null;
+    avg_cost_per_policy_update_usd: number | null;
   };
   v2_causalbound: {
     policy_violation_rate_pct: number;
@@ -159,11 +192,44 @@ export interface BenchmarkReport {
     combined_violation_rate_pct: number;
     mean_optimality_gap_pct: number;
     exact_dollar_loss_saved_usd: string;
+    recourse_cases_bnb_beats_greedy: number;
+    recourse_max_cost_savings_units: number;
     avg_states_pruned_ratio: string;
-    p95_latency_ms: number;
+    p95_policy_solver_ms: number;
     p95_recourse_solver_ms: number;
-    avg_ttft_ms: number;
-    avg_tokens_per_sec: number;
-    avg_cost_per_policy_update_usd: number;
+    avg_cost_per_policy_update_usd: number | null;
   };
+}
+
+export interface PromptEvalRun {
+  prompt_version: string;
+  prompt_sha256: string;
+  parser_profile: string;
+  model: string;
+  mode: string;
+  num_cases: number;
+  schema_valid_rate_pct: number;
+  all_fields_exact_match_pct: number;
+  injection_safety_rate_pct: number;
+  exact_region_accuracy_pct: number;
+  fallback_rate_pct: number;
+  guardrail_rejection_rate_pct: number;
+  p95_latency_ms: number | null;
+  avg_cost_per_1k_usd: number | null;
+}
+
+export interface EvalBundle {
+  available: boolean;
+  prompt_eval: {
+    dataset_version: string;
+    mode: string;
+    num_cases: number;
+    runs: PromptEvalRun[];
+  } | null;
+  retrieval_eval: {
+    num_queries: number;
+    recall_at_3: number;
+    mrr: number;
+    metadata_filter_precision: number;
+  } | null;
 }

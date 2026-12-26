@@ -1,5 +1,8 @@
 import type {
   BenchmarkReport,
+  EvalBundle,
+  LedgerDiff,
+  LedgerEntry,
   MerchantCase,
   PolicyProposal,
   RecourseSolveResponse,
@@ -45,11 +48,35 @@ export function proposePolicy(prompt: string): Promise<PolicyProposal> {
 export function submitHitlDecision(
   proposalId: string,
   approve: boolean,
-  reviewer: string
+  reviewer: string,
+  notes = "",
+  failure_tag?: string
 ): Promise<PolicyProposal> {
   return fetchJSON(`/api/policy/proposals/${proposalId}/hitl`, {
     method: "POST",
-    body: JSON.stringify({ approve, reviewer }),
+    body: JSON.stringify({ approve, reviewer, notes, failure_tag: failure_tag ?? null }),
+  });
+}
+
+export function fetchPolicyLedger(): Promise<{ entries: LedgerEntry[] }> {
+  return fetchJSON("/api/policy/ledger");
+}
+
+export function fetchLedgerDiff(fromVersion: number, toVersion: number): Promise<LedgerDiff> {
+  return fetchJSON(`/api/policy/ledger/diff?from_version=${fromVersion}&to_version=${toVersion}`);
+}
+
+export function submitFeedback(payload: {
+  source: "appeals_card" | "hitl_rejection" | "guardrail_rejection";
+  reference_id: string;
+  failure_tag: string;
+  notes?: string;
+  input_payload?: Record<string, unknown>;
+  output_payload?: Record<string, unknown>;
+}): Promise<{ failure_id: string }> {
+  return fetchJSON("/api/feedback", {
+    method: "POST",
+    body: JSON.stringify(payload),
   });
 }
 
@@ -76,4 +103,8 @@ export function fetchLatestBenchmark(): Promise<{
   report: BenchmarkReport | null;
 }> {
   return fetchJSON("/api/benchmark/latest");
+}
+
+export function fetchLatestEvals(): Promise<EvalBundle> {
+  return fetchJSON("/api/evals/latest");
 }

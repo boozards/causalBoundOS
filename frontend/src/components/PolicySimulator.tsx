@@ -1,8 +1,14 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { proposePolicy, simulatePolicy, submitHitlDecision } from "@/lib/api";
-import type { PolicyProposal, SimulateResponse } from "@/lib/types";
+import {
+  fetchLedgerDiff,
+  fetchPolicyLedger,
+  proposePolicy,
+  simulatePolicy,
+  submitHitlDecision,
+} from "@/lib/api";
+import type { LedgerDiff, LedgerEntry, PolicyProposal, SimulateResponse } from "@/lib/types";
 
 const REGIONS = ["NA", "EU", "APAC", "LATAM"] as const;
 const TIERS = ["micro", "smb", "mid_market", "enterprise"] as const;
@@ -31,13 +37,23 @@ export function PolicySimulator() {
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
-  // ADK Policy Compiler + HITL Gate state
+  // Policy Compiler + HITL Gate + Ledger state
   const [operatorPrompt, setOperatorPrompt] = useState<string>(
     "Cap global false bans at 92 with pairwise fairness delta 0.18 during a 1.6x LATAM fraud wave."
   );
   const [proposal, setProposal] = useState<PolicyProposal | null>(null);
   const [proposing, setProposing] = useState<boolean>(false);
+  const [rejectNotes, setRejectNotes] = useState<string>("");
+  const [rejectTag, setRejectTag] = useState<string>("bad_region_tradeoff");
+  const [ledger, setLedger] = useState<LedgerEntry[]>([]);
+  const [ledgerDiff, setLedgerDiff] = useState<LedgerDiff | null>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    fetchPolicyLedger()
+      .then((res) => setLedger(res.entries))
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     if (debounceRef.current) clearTimeout(debounceRef.current);
@@ -85,8 +101,25 @@ export function PolicySimulator() {
 
   const handleHitl = async (approve: boolean) => {
     if (!proposal) return;
-    const updated = await submitHitlDecision(proposal.proposal_id, approve, "risk.lead@desk");
+    const updated = await submitHitlDecision(
+      proposal.proposal_id,
+      approve,
+      "risk.lead@desk",
+      approve ? "" : rejectNotes,
+      approve ? undefined : rejectTag
+    );
     setProposal(updated);
+    if (approve) {
+      const nextLedger = await fetchPolicyLedger();
+      setLedger(nextLedger.entries);
+    }
+    setRejectNotes("");
+  };
+
+  const handleComparePrev = async (entry: LedgerEntry) => {
+    if (entry.version <= 1) return;
+    const diff = await fetchLedgerDiff(entry.version - 1, entry.version);
+    setLedgerDiff(diff);
   };
 
   const pol = simData?.policy_result;
@@ -102,9 +135,9 @@ export function PolicySimulator() {
         <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
           <div className="flex-1 space-y-2">
             <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-wider text-inkmuted">
-              <span>ADK 2.0 Policy Compiler</span>
+              <span>Typed Policy Compiler</span>
               <span className="h-1 w-1 rounded-full bg-stonehair" />
-              <span>Natural Language &rarr; Strict Engine A Contract</span>
+              <span>google-genai + MCP &rarr; Strict Engine A Contract</span>
             </div>
             <input
               type="text"
@@ -144,25 +177,59 @@ export function PolicySimulator() {
               <p className="text-xs text-inkmuted">
                 Compiled spec: max_global_fp={proposal.compiled_spec.max_global_fp}, delta=
                 {proposal.compiled_spec.pairwise_fairness_delta.toFixed(2)}
+                {proposal.prompt_version ? ` · prompt ${proposal.prompt_version}` : ""}
+                {proposal.compile_mode ? ` (${proposal.compile_mode})` : ""}
                 {proposal.escalation_analysis
                   ? ` — Escalated to Pro: ${proposal.escalation_analysis.executive_summary}`
                   : ""}
               </p>
+              {proposal.cited_sources && proposal.cited_sources.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {proposal.cited_sources.map((src) => (
+                    <span
+                      key={src}
+                      className="rounded border border-stonehair bg-paper px-2 py-0.5 font-mono text-[10px] text-inkmuted"
+                    >
+                      ref: {src}
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
             {proposal.status === "AWAITING_HITL_APPROVAL" && (
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={() => handleHitl(true)}
-                  className="rounded-md bg-forest px-3.5 py-1.5 text-xs font-medium text-white hover:opacity-90"
-                >
-                  Approve &amp; Deploy to Ledger
-                </button>
-                <button
-                  onClick={() => handleHitl(false)}
-                  className="rounded-md border border-stonehair bg-paper px-3.5 py-1.5 text-xs font-medium text-obsidian hover:bg-parchment"
-                >
-                  Reject
-                </button>
+              <div className="flex flex-col gap-2 sm:items-end">
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => handleHitl(true)}
+                    className="rounded-md bg-forest px-3.5 py-1.5 text-xs font-medium text-white hover:opacity-90"
+                  >
+                    Approve &amp; Deploy to Ledger
+                  </button>
+                  <button
+                    onClick={() => handleHitl(false)}
+                    className="rounded-md border border-stonehair bg-paper px-3.5 py-1.5 text-xs font-medium text-obsidian hover:bg-parchment"
+                  >
+                    Reject
+                  </button>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <select
+                    value={rejectTag}
+                    onChange={(e) => setRejectTag(e.target.value)}
+                    className="rounded border border-stonehair bg-paper px-2 py-1 text-[11px] text-inkmuted"
+                  >
+                    <option value="bad_region_tradeoff">bad_region_tradeoff</option>
+                    <option value="misunderstood_prompt">misunderstood_prompt</option>
+                    <option value="too_aggressive">too_aggressive</option>
+                  </select>
+                  <input
+                    type="text"
+                    placeholder="Rejection note (captured for evals)"
+                    value={rejectNotes}
+                    onChange={(e) => setRejectNotes(e.target.value)}
+                    className="w-48 rounded border border-stonehair bg-paper px-2 py-1 text-[11px] text-obsidian"
+                  />
+                </div>
               </div>
             )}
           </div>
@@ -412,6 +479,66 @@ export function PolicySimulator() {
           </div>
         </div>
       </div>
+
+      {/* Append-Only Policy Ledger History */}
+      {ledger.length > 0 && (
+        <section className="rounded-xl border border-stonehair bg-paper p-6">
+          <div className="mb-3 flex items-baseline justify-between">
+            <h3 className="font-serif text-xl font-medium">Deployed Policy Ledger</h3>
+            <span className="font-mono text-xs text-inkmuted">{ledger.length} version(s)</span>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-left font-mono text-xs tabular-nums">
+              <thead>
+                <tr className="border-b border-stonehair text-[11px] uppercase tracking-wider text-inkmuted">
+                  <th className="py-2 pr-3 font-sans font-medium">Ver</th>
+                  <th className="px-3 py-2 font-sans font-medium">Proposal</th>
+                  <th className="px-3 py-2 font-sans font-medium">Reviewer</th>
+                  <th className="px-3 py-2 font-sans font-medium">Loss</th>
+                  <th className="px-3 py-2 font-sans font-medium">FP</th>
+                  <th className="px-3 py-2 font-sans font-medium">Spread</th>
+                  <th className="py-2 pl-3 font-sans font-medium">Diff</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-stonehair/70">
+                {[...ledger].reverse().map((entry) => (
+                  <tr key={entry.version}>
+                    <td className="py-2 pr-3 font-semibold">v{entry.version}</td>
+                    <td className="px-3 py-2">{entry.proposal_id}</td>
+                    <td className="px-3 py-2 font-sans text-inkmuted">{entry.approved_by}</td>
+                    <td className="px-3 py-2">{formatUSD(entry.total_loss_cents)}</td>
+                    <td className="px-3 py-2">{entry.total_fp}</td>
+                    <td className="px-3 py-2">{entry.global_tpr_spread.toFixed(3)}</td>
+                    <td className="py-2 pl-3">
+                      {entry.version > 1 ? (
+                        <button
+                          onClick={() => handleComparePrev(entry)}
+                          className="rounded border border-stonehair px-2 py-0.5 text-[10px] hover:border-obsidian"
+                        >
+                          vs v{entry.version - 1}
+                        </button>
+                      ) : (
+                        <span className="text-inkmuted">baseline</span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {ledgerDiff && (
+            <div className="mt-3 rounded-lg border border-stonehair bg-parchment/60 p-3 font-mono text-xs text-inkmuted">
+              Diff v{ledgerDiff.from_version} &rarr; v{ledgerDiff.to_version}: loss{" "}
+              {ledgerDiff.loss_delta_cents > 0 ? "+" : ""}
+              {formatUSD(ledgerDiff.loss_delta_cents)}, FP{" "}
+              {ledgerDiff.fp_delta > 0 ? "+" : ""}
+              {ledgerDiff.fp_delta}, TPR spread{" "}
+              {ledgerDiff.tpr_spread_delta > 0 ? "+" : ""}
+              {ledgerDiff.tpr_spread_delta.toFixed(4)}
+            </div>
+          )}
+        </section>
+      )}
     </div>
   );
 }

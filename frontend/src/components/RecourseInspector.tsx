@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { fetchMerchants, solveMerchantRecourse } from "@/lib/api";
+import { fetchMerchants, solveMerchantRecourse, submitFeedback } from "@/lib/api";
 import type { MerchantCase, RecourseSolveResponse } from "@/lib/types";
 
 export function RecourseInspector() {
@@ -9,6 +9,8 @@ export function RecourseInspector() {
   const [selectedId, setSelectedId] = useState<string>("");
   const [result, setResult] = useState<RecourseSolveResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
+  const [feedbackSent, setFeedbackSent] = useState<string | null>(null);
+  const [failureTag, setFailureTag] = useState<string>("unclear_copy");
 
   useEffect(() => {
     fetchMerchants()
@@ -24,10 +26,27 @@ export function RecourseInspector() {
   useEffect(() => {
     if (!selectedId) return;
     setLoading(true);
+    setFeedbackSent(null);
     solveMerchantRecourse(selectedId)
       .then(setResult)
       .finally(() => setLoading(false));
   }, [selectedId]);
+
+  const handleCardFeedback = async (positive: boolean) => {
+    if (!rec || !card) return;
+    const tag = positive ? "helpful_card" : failureTag;
+    const res = await submitFeedback({
+      source: "appeals_card",
+      reference_id: rec.merchant_id,
+      failure_tag: tag,
+      notes: positive ? "Operator marked recovery card accurate." : `Flagged from UI (${tag}).`,
+      output_payload: {
+        grounded_by: card.grounded_by ?? "template",
+        prompt_version: card.prompt_version ?? "",
+      },
+    });
+    setFeedbackSent(positive ? "Recorded helpful" : `Captured for evals (${res.failure_id})`);
+  };
 
   const currentMerchant = merchants.find((m) => m.merchant_id === selectedId);
   const rec = result?.recourse;
@@ -269,9 +288,30 @@ export function RecourseInspector() {
               <div className="text-xs font-medium uppercase tracking-wider text-inkmuted">
                 Appeals &amp; Recourse Agent &middot; Merchant-Facing Card
               </div>
-              <span className="rounded-full bg-forest/10 px-2.5 py-0.5 font-mono text-[11px] font-medium text-forest">
-                {card.verified_guarantee ? "MATHEMATICALLY VERIFIED" : "ESCALATED"}
-              </span>
+              <div className="flex items-center gap-2">
+                {card.prompt_version && (
+                  <span className="rounded border border-stonehair bg-alabaster px-2 py-0.5 font-mono text-[10px] text-inkmuted">
+                    {card.prompt_version}
+                  </span>
+                )}
+                <span
+                  className={`rounded-full px-2.5 py-0.5 font-mono text-[11px] font-medium ${
+                    card.grounded_by === "llm_rejected_fallback"
+                      ? "bg-amberdeep/15 text-amberdeep"
+                      : card.verified_guarantee
+                        ? "bg-forest/10 text-forest"
+                        : "bg-terracotta/10 text-terracotta"
+                  }`}
+                >
+                  {card.grounded_by === "llm_rejected_fallback"
+                    ? "FALLBACK — UNGROUNDED LLM REJECTED"
+                    : card.grounded_by === "llm_verified"
+                      ? "LLM VERIFIED"
+                      : card.verified_guarantee
+                        ? "TEMPLATE VERIFIED"
+                        : "ESCALATED"}
+                </span>
+              </div>
             </div>
             <h3 className="mt-2 font-serif text-xl font-medium text-obsidian">{card.headline}</h3>
             <p className="mt-2 text-sm leading-relaxed text-inkmuted">{card.causal_summary}</p>
@@ -290,6 +330,34 @@ export function RecourseInspector() {
                 ))}
               </ol>
             )}
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-stonehair pt-3 text-xs">
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => handleCardFeedback(true)}
+                  className="rounded border border-stonehair bg-alabaster px-2.5 py-1 hover:border-forest hover:text-forest"
+                >
+                  Helpful
+                </button>
+                <select
+                  value={failureTag}
+                  onChange={(e) => setFailureTag(e.target.value)}
+                  className="rounded border border-stonehair bg-paper px-2 py-1 text-[11px] text-inkmuted"
+                >
+                  <option value="unclear_copy">unclear_copy</option>
+                  <option value="tone_issue">tone_issue</option>
+                  <option value="wrong_emphasis">wrong_emphasis</option>
+                </select>
+                <button
+                  onClick={() => handleCardFeedback(false)}
+                  className="rounded border border-stonehair bg-alabaster px-2.5 py-1 hover:border-terracotta hover:text-terracotta"
+                >
+                  Flag Failure
+                </button>
+              </div>
+              {feedbackSent && (
+                <span className="font-mono text-[11px] text-inkmuted">{feedbackSent}</span>
+              )}
+            </div>
           </section>
         )}
       </div>

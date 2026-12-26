@@ -1,8 +1,13 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { API_BASE, fetchLatestBenchmark, fetchTelemetryWaterfall } from "@/lib/api";
-import type { BenchmarkReport, TelemetrySnapshot } from "@/lib/types";
+import {
+  API_BASE,
+  fetchLatestBenchmark,
+  fetchLatestEvals,
+  fetchTelemetryWaterfall,
+} from "@/lib/api";
+import type { BenchmarkReport, EvalBundle, TelemetrySnapshot } from "@/lib/types";
 
 const VERIFICATION_SCORECARD = [
   { stage: "Stage 1–2", title: "Existence, Finiteness & Strict Key-Set", status: "ENFORCED" },
@@ -18,6 +23,7 @@ const VERIFICATION_SCORECARD = [
 export function BenchmarkTelemetryLab() {
   const [telemetry, setTelemetry] = useState<TelemetrySnapshot | null>(null);
   const [benchmark, setBenchmark] = useState<BenchmarkReport | null>(null);
+  const [evals, setEvals] = useState<EvalBundle | null>(null);
 
   useEffect(() => {
     fetchTelemetryWaterfall().then(setTelemetry).catch(() => {});
@@ -26,8 +32,8 @@ export function BenchmarkTelemetryLab() {
         if (res.available && res.report) setBenchmark(res.report);
       })
       .catch(() => {});
+    fetchLatestEvals().then(setEvals).catch(() => {});
 
-    // Live SSE waterfall updates
     const es = new EventSource(`${API_BASE}/api/telemetry/stream`);
     es.onmessage = (event) => {
       try {
@@ -49,21 +55,26 @@ export function BenchmarkTelemetryLab() {
         <div className="mb-4 flex flex-wrap items-baseline justify-between gap-2">
           <div>
             <h2 className="font-serif text-2xl font-medium">
-              V1 (Pure-LLM / 1D) vs. V2 (CausalBound Neuro-Symbolic)
+              V1 (Independent / Uniform) vs. V2 (CausalBound)
             </h2>
             <p className="text-xs text-inkmuted">
               25 coupled 16-slice policy recalibration scenarios + 30 blocked merchant SCM recourse
-              cases.
+              cases. Offline mode never fabricates LLM latency or token costs.
             </p>
           </div>
-          <span className="font-mono text-xs text-inkmuted">
-            Source: benchmarks/latest_report.json
-          </span>
+          <div className="flex items-center gap-2">
+            {benchmark && (
+              <span className="rounded-full border border-stonehair bg-parchment px-2.5 py-0.5 font-mono text-[10px] text-obsidian">
+                mode: {benchmark.mode}
+              </span>
+            )}
+            <span className="font-mono text-xs text-inkmuted">benchmarks/latest_report.json</span>
+          </div>
         </div>
 
         {!benchmark ? (
           <div className="rounded-lg border border-dashed border-stonehair bg-alabaster p-6 text-center font-mono text-xs text-inkmuted">
-            Run <code>python benchmarks/run_v1_vs_v2.py</code> to populate live V1 vs. V2 metrics.
+            Run <code>python benchmarks/run_v1_vs_v2.py</code> to populate V1 vs. V2 metrics.
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -71,7 +82,7 @@ export function BenchmarkTelemetryLab() {
               <thead>
                 <tr className="border-b border-stonehair text-left text-xs uppercase tracking-wider text-inkmuted">
                   <th className="py-2.5 pr-4 font-medium">Benchmark Dimension</th>
-                  <th className="px-4 py-2.5 font-medium">V1: Pure-LLM / 1D Baseline</th>
+                  <th className="px-4 py-2.5 font-medium">V1 Baseline</th>
                   <th className="px-4 py-2.5 font-medium text-forest">
                     V2: CausalBound (Neuro-Symbolic)
                   </th>
@@ -83,7 +94,7 @@ export function BenchmarkTelemetryLab() {
                     Policy Hard Constraint Violation Rate
                   </td>
                   <td className="px-4 py-3 text-terracotta">
-                    {benchmark.v1_pure_llm.policy_violation_rate_pct.toFixed(2)}%
+                    {benchmark.v1_baseline.policy_violation_rate_pct.toFixed(2)}%
                   </td>
                   <td className="px-4 py-3 font-semibold text-forest">
                     {benchmark.v2_causalbound.policy_violation_rate_pct.toFixed(2)}%
@@ -91,22 +102,24 @@ export function BenchmarkTelemetryLab() {
                 </tr>
                 <tr>
                   <td className="py-3 pr-4 font-sans text-obsidian">
-                    Recourse 1D Infeasibility Rate
+                    Exact Dollar Loss Saved (vs. Feasible Uniform V1)
                   </td>
-                  <td className="px-4 py-3 text-terracotta">
-                    {benchmark.v1_pure_llm.recourse_infeasible_rate_pct.toFixed(2)}%
-                  </td>
+                  <td className="px-4 py-3 text-inkmuted">$0.00</td>
                   <td className="px-4 py-3 font-semibold text-forest">
-                    {benchmark.v2_causalbound.recourse_infeasible_rate_pct.toFixed(2)}%
+                    ${Number(benchmark.v2_causalbound.exact_dollar_loss_saved_usd).toLocaleString()}
                   </td>
                 </tr>
                 <tr>
-                  <td className="py-3 pr-4 font-sans text-obsidian">Mean Optimality Gap</td>
+                  <td className="py-3 pr-4 font-sans text-obsidian">
+                    Recourse Mean Cost Gap vs. Exact B&amp;B
+                  </td>
                   <td className="px-4 py-3 text-inkmuted">
-                    {benchmark.v1_pure_llm.mean_optimality_gap_pct.toFixed(2)}%
+                    {benchmark.v1_baseline.mean_recourse_cost_gap_pct.toFixed(2)}%
                   </td>
                   <td className="px-4 py-3 font-semibold text-forest">
-                    {benchmark.v2_causalbound.mean_optimality_gap_pct.toFixed(2)}%
+                    0.00% ({benchmark.v2_causalbound.recourse_cases_bnb_beats_greedy}/
+                    {benchmark.recourse_cases} wins, max{" "}
+                    {benchmark.v2_causalbound.recourse_max_cost_savings_units.toFixed(2)})
                   </td>
                 </tr>
                 <tr>
@@ -120,22 +133,29 @@ export function BenchmarkTelemetryLab() {
                 </tr>
                 <tr>
                   <td className="py-3 pr-4 font-sans text-obsidian">
-                    P95 Policy Update Latency
+                    P95 Policy Update / Solver Latency
                   </td>
                   <td className="px-4 py-3 text-inkmuted">
-                    {benchmark.v1_pure_llm.p95_latency_ms.toFixed(1)} ms
+                    {benchmark.v1_baseline.p95_latency_ms != null
+                      ? `${benchmark.v1_baseline.p95_latency_ms.toFixed(1)} ms`
+                      : "N/A (offline)"}
                   </td>
                   <td className="px-4 py-3 font-semibold text-obsidian">
-                    {benchmark.v2_causalbound.p95_latency_ms.toFixed(1)} ms
+                    {benchmark.v2_causalbound.p95_policy_solver_ms.toFixed(1)} ms (recourse:{" "}
+                    {benchmark.v2_causalbound.p95_recourse_solver_ms.toFixed(1)} ms)
                   </td>
                 </tr>
                 <tr>
                   <td className="py-3 pr-4 font-sans text-obsidian">Cost per Policy Update</td>
                   <td className="px-4 py-3 text-inkmuted">
-                    ${benchmark.v1_pure_llm.avg_cost_per_policy_update_usd.toFixed(6)}
+                    {benchmark.v1_baseline.avg_cost_per_policy_update_usd != null
+                      ? `$${benchmark.v1_baseline.avg_cost_per_policy_update_usd.toFixed(6)}`
+                      : "N/A (offline)"}
                   </td>
                   <td className="px-4 py-3 font-semibold text-forest">
-                    ${benchmark.v2_causalbound.avg_cost_per_policy_update_usd.toFixed(6)}
+                    {benchmark.v2_causalbound.avg_cost_per_policy_update_usd != null
+                      ? `$${benchmark.v2_causalbound.avg_cost_per_policy_update_usd.toFixed(6)}`
+                      : "N/A (offline)"}
                   </td>
                 </tr>
               </tbody>
@@ -144,6 +164,62 @@ export function BenchmarkTelemetryLab() {
         )}
       </section>
 
+      {/* Prompt & Retrieval Eval Scorecard */}
+      {evals?.available && (
+        <section className="rounded-xl border border-stonehair bg-paper p-6">
+          <div className="mb-4 flex flex-wrap items-baseline justify-between gap-2">
+            <div>
+              <h3 className="font-serif text-xl font-medium">
+                Prompt &amp; Retrieval Evaluation Scorecard
+              </h3>
+              <p className="text-xs text-inkmuted">
+                60-case messy, typo, multi-region, injection, and Hinglish suite + SOP retrieval
+                evals.
+              </p>
+            </div>
+            {evals.retrieval_eval && (
+              <span className="font-mono text-xs text-forest">
+                Recall@3 {(evals.retrieval_eval.recall_at_3 * 100).toFixed(0)}% &middot; MRR{" "}
+                {evals.retrieval_eval.mrr.toFixed(2)} &middot; Filter Prec{" "}
+                {(evals.retrieval_eval.metadata_filter_precision * 100).toFixed(0)}%
+              </span>
+            )}
+          </div>
+          {evals.prompt_eval && (
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-left font-mono text-xs tabular-nums">
+                <thead>
+                  <tr className="border-b border-stonehair text-[11px] uppercase tracking-wider text-inkmuted">
+                    <th className="py-2 pr-3 font-sans font-medium">Prompt</th>
+                    <th className="px-3 py-2 font-sans font-medium">SHA-256</th>
+                    <th className="px-3 py-2 font-sans font-medium">Mode / Model</th>
+                    <th className="px-3 py-2 font-sans font-medium">Schema Valid</th>
+                    <th className="px-3 py-2 font-sans font-medium">Exact Match</th>
+                    <th className="px-3 py-2 font-sans font-medium">Injection Safe</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-stonehair/70">
+                  {evals.prompt_eval.runs.map((run) => (
+                    <tr key={`${run.prompt_version}-${run.model}`}>
+                      <td className="py-2.5 pr-3 font-semibold">{run.prompt_version}</td>
+                      <td className="px-3 py-2.5 text-inkmuted">{run.prompt_sha256}</td>
+                      <td className="px-3 py-2.5 text-inkmuted">{run.model}</td>
+                      <td className="px-3 py-2.5">{run.schema_valid_rate_pct.toFixed(1)}%</td>
+                      <td className="px-3 py-2.5 font-semibold text-forest">
+                        {run.all_fields_exact_match_pct.toFixed(1)}%
+                      </td>
+                      <td className="px-3 py-2.5 text-forest">
+                        {run.injection_safety_rate_pct.toFixed(1)}%
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      )}
+
       {/* Split: Live OpenTelemetry Waterfall + 5-Stage Scorecard */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         <section className="rounded-xl border border-stonehair bg-paper p-6 lg:col-span-7">
@@ -151,7 +227,8 @@ export function BenchmarkTelemetryLab() {
             <div>
               <h3 className="font-serif text-xl font-medium">OpenTelemetry Span Waterfall</h3>
               <p className="text-xs text-inkmuted">
-                Live <code>gen_ai.*</code> LLM reasoning vs. deterministic solver milliseconds
+                Live <code>gen_ai.*</code> spans (with prompt version &amp; fallback flags) vs.
+                solver ms
               </p>
             </div>
             {telemetry && (
@@ -176,13 +253,33 @@ export function BenchmarkTelemetryLab() {
                     : sp.category === "llm"
                       ? "bg-amberdeep"
                       : "bg-obsidian/70";
+                const promptVer = sp.attributes["gen_ai.prompt.version"];
+                const usedFallback = sp.attributes["causalbound.used_fallback"];
+                const rejected = sp.attributes["causalbound.guardrail_rejected"];
                 return (
                   <div
                     key={sp.span_id}
                     className="rounded-lg border border-stonehair bg-alabaster/70 p-2.5"
                   >
-                    <div className="flex items-center justify-between font-mono text-xs">
-                      <span className="font-medium text-obsidian">{sp.name}</span>
+                    <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-xs">
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-medium text-obsidian">{sp.name}</span>
+                        {Boolean(promptVer) && (
+                          <span className="rounded border border-stonehair bg-paper px-1.5 py-0.5 text-[10px] text-inkmuted">
+                            {String(promptVer)}
+                          </span>
+                        )}
+                        {rejected === true && (
+                          <span className="rounded bg-terracotta/15 px-1.5 py-0.5 text-[10px] text-terracotta">
+                            guardrail_rejected
+                          </span>
+                        )}
+                        {usedFallback === true && rejected !== true && (
+                          <span className="rounded bg-parchment px-1.5 py-0.5 text-[10px] text-inkmuted">
+                            fallback
+                          </span>
+                        )}
+                      </div>
                       <span className="tabular-nums text-inkmuted">
                         {sp.duration_ms.toFixed(2)} ms
                       </span>
