@@ -8,6 +8,20 @@ on:
 jobs:
   engines-and-harbor:
     runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: causalbound
+          POSTGRES_PASSWORD: causalbound_ci
+          POSTGRES_DB: policy_ledger
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U causalbound -d policy_ledger"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
 
@@ -18,11 +32,14 @@ jobs:
       - name: Install pinned dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[dev]"
+          pip install -e ".[dev,control-plane]"
 
-      - name: Regenerate lockstep assets & run unit/parity tests
+      - name: Regenerate lockstep assets & run unit/parity/persistence tests
+        env:
+          DATABASE_URL: postgresql://causalbound:causalbound_ci@localhost:5432/policy_ledger
         run: |
           python scripts/sync_eval_task.py
+          ruff check .
           pytest -v tests/
 
       - name: Run 3-tier verification regimes (Nop / Oracle / +/-1 Perturbation)

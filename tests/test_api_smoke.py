@@ -24,7 +24,9 @@ from causalbound.api import (
 
 def test_health():
     res = health()
-    assert res == {"status": "ok", "service": "causalbound"}
+    assert res["status"] == "ok"
+    assert res["service"] == "causalbound"
+    assert res["store_backend"] in {"memory", "postgres"}
 
 
 def test_simulate_feasible():

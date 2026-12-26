@@ -1,22 +1,23 @@
-"""ADK 2.0 Graph Workflow with HITL Policy Deployment Gate.
+"""Typed Control-Plane Workflow with HITL Policy Deployment Gate & Persistence.
 
 Orchestrates:
-  1. PolicyCompilerAgent (Flash) -> Strict Spec Contract
+  1. PolicyCompilerAgent (Flash) -> Strict Spec Contract (+ versioned prompt metadata)
   2. policy_solver_mcp (Engine A) -> Exact optimal 16-slice thresholds
   3. Conditional escalation to PolicyCompilerAgent (Pro) ONLY on FAILED_AUDIT
-  4. HITL Pause state ("AWAITING_HITL_APPROVAL") before writing to Policy Ledger
-  5. AppealsRecourseAgent + recourse_mcp (Engine B) for blocked merchants
+  4. HITL Pause state ("AWAITING_HITL_APPROVAL") before writing to append-only Policy Ledger
+  5. AppealsRecourseAgent + recourse_mcp (Engine B) with numeric grounding verification
+  6. Failure capture into Postgres / in-memory store for eval promotion
 """
 
 from __future__ import annotations
 
 import uuid
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from causalbound.agents.appeals_agent import AppealsRecourseAgent
 from causalbound.agents.policy_compiler import PolicyCompilerAgent
+from causalbound.db import PolicyStore, build_policy_store
 from causalbound.mcp_servers.policy_solver_mcp import (
     diagnose_infeasibility_tool,
     solve_merchant_policy_tool,
@@ -25,34 +26,30 @@ from causalbound.mcp_servers.recourse_mcp import solve_merchant_recourse_tool
 from causalbound.telemetry import init_telemetry, utc_now_iso
 
 
-@dataclass
-class PendingPolicyProposal:
-    proposal_id: str
-    created_at_utc: str
-    operator_prompt: str
-    compiled_spec: dict[str, Any]
-    solver_result: dict[str, Any]
-    status: str = "AWAITING_HITL_APPROVAL"  # AWAITING_HITL_APPROVAL | DEPLOYED | REJECTED | INFEASIBLE
-    escalation_analysis: dict[str, Any] | None = None
-    approved_by: str | None = None
-    deployed_at_utc: str | None = None
-
-
 class CausalBoundWorkflow:
     """End-to-end neuro-symbolic workflow with explicit HITL deployment pause."""
 
-    def __init__(self, data_dir: Path | None = None) -> None:
+    def __init__(
+        self,
+        data_dir: Path | None = None,
+        store: PolicyStore | None = None,
+        compiler: PolicyCompilerAgent | None = None,
+        appeals: AppealsRecourseAgent | None = None,
+    ) -> None:
         self.data_dir = data_dir
-        self.compiler = PolicyCompilerAgent()
-        self.appeals = AppealsRecourseAgent()
-        self._proposals: dict[str, PendingPolicyProposal] = {}
-        self._deployed_ledger: list[dict[str, Any]] = []
+        self.store: PolicyStore = store if store is not None else build_policy_store()
+        self.compiler = compiler if compiler is not None else PolicyCompilerAgent()
+        self.appeals = appeals if appeals is not None else AppealsRecourseAgent()
 
-    def propose_policy_from_prompt(self, operator_prompt: str) -> dict[str, Any]:
+    def propose_policy_from_prompt(
+        self,
+        operator_prompt: str,
+        cited_sources: list[str] | None = None,
+    ) -> dict[str, Any]:
         tracer = init_telemetry()
         with tracer.start_as_current_span("workflow.propose_policy") as span:
             span.set_attribute("causalbound.span_category", "workflow")
-            compiled = self.compiler.compile_intent(operator_prompt)
+            compiled, compile_meta = self.compiler.compile_intent_with_meta(operator_prompt)
             spec_dict = compiled.model_dump()
 
             solver_res = solve_merchant_policy_tool(
@@ -78,51 +75,110 @@ class CausalBoundWorkflow:
                 )
                 escalation = self.compiler.negotiate_infeasibility(operator_prompt, diagnosis)
 
-            proposal = PendingPolicyProposal(
-                proposal_id=proposal_id,
-                created_at_utc=utc_now_iso(),
-                operator_prompt=operator_prompt,
-                compiled_spec=spec_dict,
-                solver_result=solver_res,
-                status=status,
-                escalation_analysis=escalation,
-            )
-            self._proposals[proposal_id] = proposal
-            span.set_attribute("workflow.proposal_status", status)
-            return self._serialize_proposal(proposal)
+            record: dict[str, Any] = {
+                "proposal_id": proposal_id,
+                "created_at_utc": utc_now_iso(),
+                "operator_prompt": operator_prompt,
+                "compiled_spec": spec_dict,
+                "solver_result": solver_res,
+                "status": status,
+                "escalation_analysis": escalation,
+                "prompt_version": compile_meta.get("prompt_version", "inline-v1"),
+                "compile_mode": compile_meta.get("compile_mode", "deterministic_fallback"),
+                "cited_sources": list(cited_sources or []),
+                "approved_by": None,
+                "reviewer_notes": "",
+                "deployed_at_utc": None,
+            }
+            self.store.save_proposal(record)
 
-    def resolve_hitl(self, proposal_id: str, approve: bool, reviewer: str) -> dict[str, Any]:
-        """HITL deployment gate: deploys verified thresholds to immutable ledger on approval."""
-        if proposal_id not in self._proposals:
+            if compile_meta.get("guardrail_rejected"):
+                self.store.record_failure(
+                    {
+                        "source": "guardrail_rejection",
+                        "reference_id": proposal_id,
+                        "input_payload": {"operator_prompt": operator_prompt},
+                        "output_payload": compile_meta,
+                        "failure_tag": "compiler_guardrail_rejected",
+                        "notes": str(compile_meta.get("failure_reason", "")),
+                    }
+                )
+
+            span.set_attribute("workflow.proposal_status", status)
+            span.set_attribute("workflow.store_backend", self.store.backend_name)
+            return record
+
+    def resolve_hitl(
+        self,
+        proposal_id: str,
+        approve: bool,
+        reviewer: str,
+        notes: str = "",
+        failure_tag: str | None = None,
+    ) -> dict[str, Any]:
+        """HITL deployment gate: deploys verified thresholds to append-only ledger on approval."""
+        proposal = self.store.get_proposal(proposal_id)
+        if proposal is None:
             raise KeyError(f"Unknown proposal_id: {proposal_id}")
-        proposal = self._proposals[proposal_id]
-        if proposal.status != "AWAITING_HITL_APPROVAL":
-            raise ValueError(f"Proposal {proposal_id} is not awaiting HITL (status={proposal.status})")
+        if proposal["status"] != "AWAITING_HITL_APPROVAL":
+            raise ValueError(
+                f"Proposal {proposal_id} is not awaiting HITL (status={proposal['status']})"
+            )
 
         tracer = init_telemetry()
         with tracer.start_as_current_span("workflow.hitl_gate") as span:
             span.set_attribute("causalbound.span_category", "hitl")
             span.set_attribute("hitl.approved", approve)
             span.set_attribute("hitl.reviewer", reviewer)
-            proposal.approved_by = reviewer
+
             if approve:
-                proposal.status = "DEPLOYED"
-                proposal.deployed_at_utc = utc_now_iso()
-                self._deployed_ledger.append(
+                deployed_at = utc_now_iso()
+                updated = self.store.update_proposal_decision(
+                    proposal_id,
+                    status="DEPLOYED",
+                    approved_by=reviewer,
+                    reviewer_notes=notes,
+                    deployed_at_utc=deployed_at,
+                )
+                self.store.append_ledger_entry(
                     {
-                        "version": len(self._deployed_ledger) + 1,
-                        "proposal_id": proposal.proposal_id,
-                        "deployed_at_utc": proposal.deployed_at_utc,
+                        "proposal_id": proposal_id,
+                        "deployed_at_utc": deployed_at,
                         "approved_by": reviewer,
-                        "total_loss_cents": proposal.solver_result["total_loss_cents"],
-                        "total_fp": proposal.solver_result["total_fp"],
-                        "global_tpr_spread": proposal.solver_result["global_tpr_spread"],
-                        "selected_thresholds": proposal.solver_result["selected_thresholds"],
+                        "total_loss_cents": proposal["solver_result"]["total_loss_cents"],
+                        "total_fp": proposal["solver_result"]["total_fp"],
+                        "global_tpr_spread": proposal["solver_result"]["global_tpr_spread"],
+                        "selected_thresholds": proposal["solver_result"]["selected_thresholds"],
+                        "compiled_spec": proposal["compiled_spec"],
                     }
                 )
-            else:
-                proposal.status = "REJECTED"
-        return self._serialize_proposal(proposal)
+                return updated
+
+            updated = self.store.update_proposal_decision(
+                proposal_id,
+                status="REJECTED",
+                approved_by=reviewer,
+                reviewer_notes=notes,
+                deployed_at_utc=None,
+            )
+            self.store.record_failure(
+                {
+                    "source": "hitl_rejection",
+                    "reference_id": proposal_id,
+                    "input_payload": {
+                        "operator_prompt": proposal["operator_prompt"],
+                        "compiled_spec": proposal["compiled_spec"],
+                    },
+                    "output_payload": {
+                        "audit_status": proposal["solver_result"]["audit_status"],
+                        "total_loss_cents": proposal["solver_result"]["total_loss_cents"],
+                        "total_fp": proposal["solver_result"]["total_fp"],
+                    },
+                    "failure_tag": failure_tag or "hitl_rejected",
+                    "notes": notes,
+                }
+            )
+            return updated
 
     def resolve_merchant_appeal(
         self,
@@ -139,25 +195,81 @@ class CausalBoundWorkflow:
                 data_dir=self.data_dir,
             )
             card = self.appeals.explain_recourse(mcp_out)
+            if card.get("grounded_by") == "llm_rejected_fallback":
+                self.store.record_failure(
+                    {
+                        "source": "guardrail_rejection",
+                        "reference_id": merchant_id,
+                        "input_payload": {
+                            "merchant_id": merchant_id,
+                            "threshold_override": threshold_override,
+                        },
+                        "output_payload": {
+                            "guardrail_issues": card.get("guardrail_issues", []),
+                            "prompt_version": card.get("prompt_version", ""),
+                        },
+                        "failure_tag": "appeals_ungrounded_number",
+                        "notes": "LLM output rejected by deterministic numeric grounding verifier.",
+                    }
+                )
             return {
                 "recourse": mcp_out["recourse"],
                 "greedy_1d_baseline": mcp_out["greedy_1d_baseline"],
                 "recovery_card": card,
             }
 
-    def list_ledger(self) -> list[dict[str, Any]]:
-        return list(self._deployed_ledger)
+    def record_feedback(
+        self,
+        *,
+        source: str,
+        reference_id: str,
+        failure_tag: str,
+        notes: str = "",
+        input_payload: dict[str, Any] | None = None,
+        output_payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        return self.store.record_failure(
+            {
+                "source": source,
+                "reference_id": reference_id,
+                "input_payload": input_payload or {},
+                "output_payload": output_payload or {},
+                "failure_tag": failure_tag,
+                "notes": notes,
+            }
+        )
 
-    @staticmethod
-    def _serialize_proposal(p: PendingPolicyProposal) -> dict[str, Any]:
+    def list_failures(self, *, unpromoted_only: bool = False) -> list[dict[str, Any]]:
+        return self.store.list_failures(unpromoted_only=unpromoted_only)
+
+    def list_proposals(self, limit: int = 50) -> list[dict[str, Any]]:
+        return self.store.list_proposals(limit=limit)
+
+    def list_ledger(self) -> list[dict[str, Any]]:
+        return self.store.list_ledger()
+
+    def get_ledger_diff(self, from_version: int, to_version: int) -> dict[str, Any]:
+        entries = {row["version"]: row for row in self.store.list_ledger()}
+        if from_version not in entries:
+            raise KeyError(f"Unknown ledger version: {from_version}")
+        if to_version not in entries:
+            raise KeyError(f"Unknown ledger version: {to_version}")
+        old = entries[from_version]
+        new = entries[to_version]
+        old_t = old["selected_thresholds"]
+        new_t = new["selected_thresholds"]
+        slice_deltas: dict[str, float] = {}
+        for sid in sorted(set(old_t) | set(new_t)):
+            delta = round(float(new_t.get(sid, 0.0)) - float(old_t.get(sid, 0.0)), 4)
+            if delta != 0.0:
+                slice_deltas[sid] = delta
         return {
-            "proposal_id": p.proposal_id,
-            "created_at_utc": p.created_at_utc,
-            "operator_prompt": p.operator_prompt,
-            "compiled_spec": p.compiled_spec,
-            "solver_result": p.solver_result,
-            "status": p.status,
-            "escalation_analysis": p.escalation_analysis,
-            "approved_by": p.approved_by,
-            "deployed_at_utc": p.deployed_at_utc,
+            "from_version": from_version,
+            "to_version": to_version,
+            "loss_delta_cents": int(new["total_loss_cents"]) - int(old["total_loss_cents"]),
+            "fp_delta": int(new["total_fp"]) - int(old["total_fp"]),
+            "tpr_spread_delta": round(
+                float(new["global_tpr_spread"]) - float(old["global_tpr_spread"]), 6
+            ),
+            "threshold_deltas": slice_deltas,
         }

@@ -62,6 +62,18 @@ class HITLDecisionPayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
     approve: bool
     reviewer: str = Field(min_length=1, max_length=120)
+    notes: str = Field(default="", max_length=1000)
+    failure_tag: str | None = Field(default=None, max_length=80)
+
+
+class FeedbackPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    source: str = Field(pattern="^(appeals_card|hitl_rejection|guardrail_rejection)$")
+    reference_id: str = Field(min_length=1, max_length=120)
+    failure_tag: str = Field(min_length=1, max_length=80)
+    notes: str = Field(default="", max_length=1000)
+    input_payload: dict[str, Any] = Field(default_factory=dict)
+    output_payload: dict[str, Any] = Field(default_factory=dict)
 
 
 class RecourseRequestPayload(BaseModel):
@@ -72,7 +84,11 @@ class RecourseRequestPayload(BaseModel):
 
 @app.get("/health")
 def health() -> dict[str, str]:
-    return {"status": "ok", "service": "causalbound"}
+    return {
+        "status": "ok",
+        "service": "causalbound",
+        "store_backend": WORKFLOW.store.backend_name,
+    }
 
 
 @app.post("/api/policy/simulate")
@@ -104,16 +120,52 @@ def propose_policy(body: PolicyPromptPayload) -> dict[str, Any]:
 @app.post("/api/policy/proposals/{proposal_id}/hitl")
 def hitl_decision(proposal_id: str, body: HITLDecisionPayload) -> dict[str, Any]:
     try:
-        return WORKFLOW.resolve_hitl(proposal_id, approve=body.approve, reviewer=body.reviewer)
+        return WORKFLOW.resolve_hitl(
+            proposal_id,
+            approve=body.approve,
+            reviewer=body.reviewer,
+            notes=body.notes,
+            failure_tag=body.failure_tag,
+        )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
+@app.get("/api/policy/proposals")
+def list_policy_proposals(limit: int = 50) -> dict[str, Any]:
+    return {"proposals": WORKFLOW.list_proposals(limit=limit)}
+
+
 @app.get("/api/policy/ledger")
 def get_policy_ledger() -> dict[str, Any]:
     return {"entries": WORKFLOW.list_ledger()}
+
+
+@app.get("/api/policy/ledger/diff")
+def get_policy_ledger_diff(from_version: int, to_version: int) -> dict[str, Any]:
+    try:
+        return WORKFLOW.get_ledger_diff(from_version, to_version)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/feedback")
+def record_feedback(body: FeedbackPayload) -> dict[str, Any]:
+    return WORKFLOW.record_feedback(
+        source=body.source,
+        reference_id=body.reference_id,
+        failure_tag=body.failure_tag,
+        notes=body.notes,
+        input_payload=body.input_payload,
+        output_payload=body.output_payload,
+    )
+
+
+@app.get("/api/feedback/failures")
+def list_captured_failures(unpromoted_only: bool = False) -> dict[str, Any]:
+    return {"failures": WORKFLOW.list_failures(unpromoted_only=unpromoted_only)}
 
 
 @app.get("/api/merchants")
