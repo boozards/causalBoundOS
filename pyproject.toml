@@ -28,7 +28,6 @@ dev = [
 ]
 control-plane = [
     "mcp>=1.5.0",
-    "google-adk==0.5.0",
     "google-genai>=1.12.1",
     "psycopg[binary]==3.2.4",
 ]

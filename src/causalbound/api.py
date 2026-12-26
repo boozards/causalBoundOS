@@ -22,12 +22,20 @@ from causalbound.telemetry import get_waterfall_exporter, init_telemetry
 
 DATA_DIR = Path(os.environ.get("CAUSALBOUND_DATA_DIR", "data"))
 BENCHMARK_REPORT_JSON = Path(os.environ.get("CAUSALBOUND_BENCHMARK_JSON", "benchmarks/latest_report.json"))
+CORS_ORIGINS = [
+    origin.strip()
+    for origin in os.environ.get(
+        "CAUSALBOUND_CORS_ORIGINS",
+        "http://localhost:3000,http://127.0.0.1:3000",
+    ).split(",")
+    if origin.strip()
+]
 
 init_telemetry()
 app = FastAPI(title="CausalBound Risk Policy & Recourse API", version="0.1.0")
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=CORS_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

@@ -198,4 +198,4 @@ Top-level keys MUST be **exactly**:
 ## 4. Control Plane Model Externalization
 Model identifiers are injected via environment variables rather than hardcoded:
 - `CAUSALBOUND_FAST_MODEL` (default: `gemini-3.8-flash`)
-- `CAUSALBOUND_PRO_MODEL` (default: `gemini-3.1-pro`)
+- `CAUSALBOUND_PRO_MODEL` (default: `gemini-3.1-pro-preview`)

@@ -16,7 +16,7 @@ gcloud run deploy "${API_SERVICE}" \
   --cpu 1 \
   --memory 2Gi \
   --allow-unauthenticated \
-  --set-env-vars "CAUSALBOUND_FAST_MODEL=${CAUSALBOUND_FAST_MODEL:-gemini-3.8-flash},CAUSALBOUND_PRO_MODEL=${CAUSALBOUND_PRO_MODEL:-gemini-3.1-pro}"
+  --set-env-vars "CAUSALBOUND_FAST_MODEL=${CAUSALBOUND_FAST_MODEL:-gemini-3.8-flash},CAUSALBOUND_PRO_MODEL=${CAUSALBOUND_PRO_MODEL:-gemini-3.1-pro-preview}"
 
 API_URL="$(gcloud run services describe "${API_SERVICE}" --project "${PROJECT_ID}" --region "${REGION}" --format 'value(status.url)')"
 echo "API live at: ${API_URL}"

@@ -23,7 +23,8 @@ services:
       PORT: "8000"
       DATABASE_URL: postgresql://causalbound:causalbound_local_dev@postgres:5432/policy_ledger
       CAUSALBOUND_FAST_MODEL: ${CAUSALBOUND_FAST_MODEL:-gemini-3.8-flash}
-      CAUSALBOUND_PRO_MODEL: ${CAUSALBOUND_PRO_MODEL:-gemini-3.1-pro}
+      CAUSALBOUND_PRO_MODEL: ${CAUSALBOUND_PRO_MODEL:-gemini-3.1-pro-preview}
+      CAUSALBOUND_CORS_ORIGINS: ${CAUSALBOUND_CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
       GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
     ports:
       - "8000:8000"

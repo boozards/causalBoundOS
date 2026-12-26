@@ -18,7 +18,6 @@ COPY benchmarks/ ./benchmarks/
 
 RUN pip install --no-cache-dir ".[control-plane]" && \
     python scripts/build_assets.py && \
-    python benchmarks/run_v1_vs_v2.py && \
     chown -R appuser:appuser /app
 
 USER appuser
