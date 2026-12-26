@@ -23,8 +23,10 @@
 | **Infeasibility Transparency** | Never silently relax a hard constraint; halt with `FAILED_AUDIT`, `null` selections, and exact minimal relaxation options | Audit D + `diagnose_infeasibility_tool` |
 | **Recourse Actionability** | 100% immutable `account_tenure_months`, valid monotonic steps, SCM DAG residual `<= 1e-4`, verified score flip `f(x') < t_m` | Engine B Exact B&B + Stage 3–5 Verifier |
 | **Compute & Latency Ceiling** | Policy solve `< 150ms`; 30-merchant recourse batch `< 10s` under `1 vCPU / 2048 MB RAM` | Non-root Harbor container gate |
-| **Human-in-the-Loop Governance** | No natural-language policy proposal enters production without explicit reviewer approval and versioned ledger entry | ADK Workflow `AWAITING_HITL_APPROVAL` gate |
-| **Observability** | Per-request OpenTelemetry breakdown of LLM TTFT, tokens/sec, USD cost, and solver latency | `telemetry.py` + War Room OTel Waterfall |
+| **Human-in-the-Loop Governance** | No natural-language policy proposal enters production without explicit reviewer approval and versioned ledger entry | Workflow `AWAITING_HITL_APPROVAL` gate + append-only Postgres `policy_ledger` |
+| **LLM Output Grounding** | Zero hallucinated dollar amounts, thresholds, or levers wearing a `verified_guarantee` badge | `guardrails.py` numeric grounding verifier + automatic template fallback |
+| **Prompt & Eval Regression Control** | Versioned prompts tracked by SHA-256; messy/adversarial eval gate + production failure promotion loop | `prompts/`, `evals/run_prompt_evals.py`, `captured_failures` -> `promote_failures.py` |
+| **Observability** | Per-request OpenTelemetry breakdown of LLM TTFT, tokens/sec, USD cost, prompt version, fallback flags, and solver latency | `telemetry.py` + War Room OTel Waterfall |
 
 ---
 

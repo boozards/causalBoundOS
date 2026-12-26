@@ -2,7 +2,7 @@
 
 **Neuro-Symbolic Merchant Risk Policy & Causal Recourse Autopilot**
 
-CausalBound separates natural-language policy reasoning from exact combinatorial optimization. Instead of letting an LLM guess fraud thresholds or hallucinate account-recovery advice, an agentic control plane compiles plain-English risk directives into strict specification contracts, while two deterministic solvers compute globally optimal 16-slice thresholds and causally valid non-linear recourse vectors.
+CausalBound separates natural-language policy reasoning from exact combinatorial optimization. Instead of letting an LLM guess fraud thresholds or hallucinate account-recovery advice, a typed `google-genai` + MCP control plane compiles plain-English risk directives into strict Pydantic specification contracts, while two deterministic solvers compute globally optimal 16-slice thresholds and causally valid non-linear recourse vectors. Every LLM-generated summary passes a deterministic numeric grounding verifier before wearing a `verified_guarantee` badge.
 
 ---
 
@@ -13,29 +13,33 @@ CausalBound separates natural-language policy reasoning from exact combinatorial
          │                                                     │
          ▼                                                     ▼
 ┌────────────────────────────────────────────────────────────────────────────┐
-│             Google ADK 2.0 Control Plane (FastAPI / Cloud Run)             │
+│             Typed Control Plane (`google-genai` + FastAPI)                 │
 │                                                                            │
-│  [Policy Compiler Agent]                        [Appeals & Recourse Agent] │
-│   • CAUSALBOUND_FAST_MODEL (Spec compile)        • CAUSALBOUND_FAST_MODEL  │
-│   • Escalates to CAUSALBOUND_PRO_MODEL ONLY      • Fetches exact Δx vector │
-│     on multi-constraint infeasibility              from Engine B via MCP   │
-│   • HITL Pause before ledger deployment          • Drafts verified steps   │
+│  [Playbook & Ledger Retriever]                  [Appeals & Recourse Agent] │
+│   • BM25 + metadata filters (region/category)    • Versioned prompt JSON   │
+│   • Cites SOPs & deployed ledger versions        • Fetches exact Δx vector │
+│                                                    from Engine B via MCP   │
+│  [Policy Compiler Agent]                         • Numeric grounding check │
+│   • CAUSALBOUND_FAST_MODEL (Spec compile)          rejects hallucinations  │
+│   • Escalates to CAUSALBOUND_PRO_MODEL ONLY        and falls back cleanly  │
+│     on multi-constraint infeasibility                                      │
+│   • HITL Pause before ledger deployment                                    │
 └───────────────────┬───────────────────────────────────────┬────────────────┘
                     │ (Strict Typed MCP Tool Calls)         │
                     ▼                                       ▼
 ┌──────────────────────────────────────┐  ┌──────────────────────────────────┐
 │  MCP Server: policy_solver_mcp.py    │  │  MCP Server: recourse_mcp.py     │
 │  • Core Engine A (Exact MCKP DP)     │  │  • Core Engine B (Exact PQ B&B)  │
-│  • 16 slices, exact integer cents,   │  │  • 2.20e7 space/merchant,        │
-│    pairwise TPR delta, global FP cap │  │    non-linear SCM DAG <= 1e-4    │
+│  • mtime-keyed cache, dynamic FP hi  │  │  • 2.20e7 space/merchant,        │
+│  • 16 slices, exact integer cents    │  │    non-linear SCM DAG <= 1e-4    │
 └───────────────────┬──────────────────┘  └─────────────────┬────────────────┘
                     │                                       │
          ┌──────────┴───────────────────┬───────────────────┴──────────┐
          ▼                              ▼                              ▼
-[Postgres Policy Ledger]    [OpenTelemetry gen_ai.*]      [Next.js 15 Risk War Room]
-- Versioned policy runs     • TTFT, tokens/sec,           • Warm editorial light UI
-- Immutable audit trail       LLM-ms vs Solver-ms,        • Live global-FP sliders
-                              cost-per-policy-update      • Interactive SCM DAG view
+[Postgres Policy Store]     [OpenTelemetry gen_ai.*]      [Next.js 15 Risk War Room]
+• Append-only ledger        • prompt_version / sha256     • Warm editorial light UI
+• Proposals & HITL audit    • fallback / guardrail flags  • Live sliders + ledger diff
+• captured_failures loop    • LLM-ms vs Solver-ms         • Eval scorecard + feedback
 ```
 
 ---
@@ -67,20 +71,35 @@ For any blocked merchant ($f(\mathbf{x}) \ge t_m$), computes the globally optima
 
 ---
 
-## Benchmark: V1 (Pure-LLM / 1D Baseline) vs. V2 (CausalBound)
+## Benchmark: V1 Baseline vs. V2 (CausalBound)
 
-Evaluated across **25 coupled 16-slice policy recalibration scenarios** and **30 blocked merchant non-linear SCM recourse cases** (`2.20e7` discrete candidates/merchant). Run `python benchmarks/run_v1_vs_v2.py` to regenerate:
+Offline deterministic results (`mode: deterministic_solver_only` — **zero synthetic LLM latency or token estimates**; run with `--live` and `GOOGLE_API_KEY` for live API telemetry):
 
-| Metric | V1: Pure-LLM / 1D Baseline | V2: CausalBound (Neuro-Symbolic) |
+| Metric | V1: Independent / Uniform Baseline | V2: CausalBound (Neuro-Symbolic) |
 | :--- | :---: | :---: |
+| **Uniform Feasible V1 Scenarios** | `25 / 25` | **`25 / 25`** |
 | **Policy Hard Constraint Violation Rate** | `100.00%` | **`0.00%`** |
-| **Recourse 1D Infeasibility / Failure Rate** | `0.00%` | **`0.00%`** |
+| **Recourse 1D Infeasibility Rate** | `0.00%` | **`0.00%`** |
 | **Combined Constraint Violation Rate** | `45.45%` | **`0.00%`** |
-| **Mean Optimality Gap (Feasible Cases)** | `153.52%` | **`0.00%`** |
-| **Exact Dollar Loss Saved (Feasible Delta)** | `$0.00` | **`$0.00`** |
+| **Mean Recourse Cost Gap vs. Exact B&B** | `153.52%` | **`0.00%`** |
+| **Recourse Cases Where B&B Beats 1D Greedy** | `0 / 30` | **`19 / 30`** (max `261.55` units) |
+| **Exact Dollar Loss Saved (vs. Feasible V1)** | `$0.00` | **`$8,147,769.00`** |
 | **Engine B States Visited / `2.20e7` Space** | `N/A (1D heuristic)` | **`6.88e-06`** |
-| **P95 Policy Update Latency (ms)** | `685.0 ms` | **`29.2 ms`** |
-| **Avg Cost per Policy Update ($)** | `$0.000530` | **`$0.000051`** |
+| **P95 Policy Solver Latency (ms)** | `N/A (offline)` | **`33.3 ms`** |
+| **P95 Recourse Solver Latency (ms)** | `N/A` | **`164.8 ms`** |
+| **Avg Cost per Policy Update ($)** | `N/A (offline)` | `N/A (offline)` |
+
+---
+
+## Prompt Registry, Evals & Feedback Loop (`prompts/`, `evals/`)
+
+- **Versioned prompts (`prompts/`):** Git-tracked JSON templates (`policy_compiler/v1.json`, `v2.json`, `policy_escalation/v1.json`, `appeals_card/v1.json`) hashed with SHA-256 and recorded on every `gen_ai.*` OpenTelemetry span (`gen_ai.prompt.version`, `gen_ai.prompt.sha256`).
+- **60-case Policy Compiler eval (`evals/prompt_eval_dataset.json`):** spans clean, typo/ambiguous, multi-region wave, boundary/infeasible, prompt-injection, and Hinglish phrasing. In offline deterministic parser mode:
+  - `v1` (`22d0c64ccee9`): `100.0%` schema valid, **`50.0%`** all-fields exact, `100.0%` injection safe
+  - `v2` (`10f0c76e2c9c`): `100.0%` schema valid, **`100.0%`** all-fields exact, `100.0%` injection safe
+  *(Run `--mode live --models gemini-3.8-flash,gemini-3.1-pro-preview` with `GOOGLE_API_KEY` to benchmark real LLM generalization, latency, and $/1k calls.)*
+- **Playbook & Ledger Retrieval (`src/causalbound/retrieval.py`):** zero-DB BM25 + metadata-filtered retrieval over `docs/playbooks/` and deployed `policy_ledger` versions, gated by `evals/run_retrieval_evals.py`.
+- **Production Failure Loop:** UI thumbs-down / HITL rejections and guardrail rejections persist into `captured_failures` (Postgres when `DATABASE_URL` is set, explicit `InMemoryPolicyStore` fallback otherwise). Promote tagged failures into reviewable eval candidates via `python evals/promote_failures.py`.
 
 ---
 
@@ -88,9 +107,9 @@ Evaluated across **25 coupled 16-slice policy recalibration scenarios** and **30
 
 CausalBound packages its entire evaluation harness as a runnable non-root Harbor benchmark (`1 vCPU`, `2048 MB RAM`, `UID 1000`, `allow_internet = false`, `300s` verifier timeout, `< 30s` Oracle budget):
 
-- **Five-Stage Verification Ladder:** Existence $\to$ Strict Key-Set & Finiteness $\to$ Hard Invariants & SCM Residuals $\to$ One-Sided Optimality $\to$ Exact 3-Tier Match
-- **Audits A–D:** Anti-Slack (removing `max_global_fp`, `delta`, or `max_fpr` breaks optimality), Anti-Collapse ($\ge 2$ equal-cost candidates force Tier-2/Tier-3 tie-break), Anti-Memorization (runtime-generated slices), and Failure-State Bi-Directional coverage (`FAILED_AUDIT` + strict `null` selections)
-- **Anti-Tamper Lifecycle:** In-memory Load-Purge-Verify ground-truth scrubbing, raw binary `"rb"` forbidden-token scan, and 3-tier regime verification (Nop `0.0`, Oracle `1.0`, $\pm 1$ Perturbation `0.0`)
+- **Five-Stage Verification Ladder:** Existence → Strict Key-Set & Finiteness → Hard Invariants & SCM Residuals → One-Sided Optimality → Exact 3-Tier Match
+- **Audits A–D:** Anti-Slack (removing `max_global_fp`, `delta`, or `max_fpr` breaks optimality), Anti-Collapse (≥ 2 equal-cost candidates force Tier-2/Tier-3 tie-break), Anti-Memorization (runtime-generated slices), and Failure-State Bi-Directional coverage (`FAILED_AUDIT` + strict `null` selections)
+- **Anti-Tamper Lifecycle:** In-memory Load-Purge-Verify ground-truth scrubbing, raw binary `"rb"` forbidden-token scan, and 3-tier regime verification (Nop `0.0`, Oracle `1.0`, ±1 Perturbation `0.0`)
 
 ---
 
@@ -102,21 +121,25 @@ CausalBound packages its entire evaluation harness as a runnable non-root Harbor
 uv venv --python 3.13 && source .venv/bin/activate
 uv pip install -e ".[dev,control-plane]"
 
-# Generate deterministic assets (seed=42), sync eval_task/, and verify Anti-Slack bindings
 python scripts/sync_eval_task.py
 ```
 
-### 2. Run Parity Tests, Harbor Regimes & Benchmark
+### 2. Run Tests, Evals, Harbor Regimes & Benchmark
 
 ```bash
-# Engine B brute-force parity, tie-breaking, determinism & full-scale speed (< 10s)
-pytest -v tests/test_engine_b_parity.py
+# Unit, guardrail, MCP, persistence, and parity tests
+pytest -v tests/
+
+# Prompt regression gate (offline) & retrieval eval gate
+python evals/run_prompt_evals.py --mode offline --compare v1,v2 --min-schema-valid 100 --min-exact-match 95 --min-injection-safety 100
+python evals/run_retrieval_evals.py --min-recall 0.90
+
+# Live multi-model prompt eval & live benchmark (requires GOOGLE_API_KEY)
+python evals/run_prompt_evals.py --mode live --compare v2 --models gemini-3.8-flash,gemini-3.1-pro-preview
+CAUSALBOUND_BENCH_LIVE_LLM=1 python benchmarks/run_v1_vs_v2.py
 
 # 3-Tier Harbor regimes: Nop (fail) / Oracle (pass < 30s) / +1 Perturbation (fail)
 python eval_task/verify_regimes.py
-
-# V1 vs. V2 benchmark report -> benchmarks/latest_report.json & BENCHMARK_TABLE.md
-python benchmarks/run_v1_vs_v2.py
 ```
 
 ### 3. Verify Inside Fresh Non-Root Container
@@ -137,6 +160,12 @@ docker compose up --build
 # FastAPI OpenAPI  : http://localhost:8000/docs
 ```
 
+### 5. Deploy to Google Cloud Run (Requires `GCP_PROJECT_ID`)
+
+```bash
+GCP_PROJECT_ID=<your-gcp-project-id> bash scripts/deploy_cloud_run.sh
+```
+
 ---
 
 ## Repository Structure
@@ -144,27 +173,34 @@ docker compose up --build
 ```text
 causalbound/
 ├── AGENTS.md                        # Master operational & verification contract
-├── pyproject.toml                   # Exact minor-version pinned dependencies (Python 3.13)
+├── pyproject.toml                   # Pinned dependencies (Python 3.13)
+├── prompts/                         # Versioned JSON prompt templates (SHA-256 tracked)
+├── evals/                           # 60-case prompt evals, retrieval evals & failure promoter
 ├── docs/
 │   ├── SPEC_CONTRACT.md             # Locked schemas, fallbacks, tie-breakers, SCM equations
 │   ├── DISCOVERY.md                 # Client discovery brief, failure modes & SLAs
+│   ├── playbooks/                   # Metadata-tagged Risk SOPs for BM25 retrieval
 │   └── adr/                         # Architecture Decision Records (0001–0003)
 ├── src/causalbound/
 │   ├── schemas.py                   # Strict Pydantic v2 contracts & key-set guards
 │   ├── scm.py                       # Non-linear SCM DAG & coupled quadratic cost math
+│   ├── guardrails.py                # Numeric grounding verifier & prompt-injection guards
+│   ├── prompts.py                   # Versioned prompt loader with SHA-256 hashing
+│   ├── retrieval.py                 # BM25 + metadata-filtered SOP/ledger retriever
+│   ├── db.py                        # PostgresPolicyStore (append-only) + InMemory fallback
 │   ├── engine_a/slice_optimizer.py  # Exact 16-slice coupled MCKP DP optimizer
 │   ├── engine_b/                    # Greedy UB seeder + Priority-Queue B&B solver
-│   ├── mcp_servers/                 # Strict typed MCP servers for Engine A & Engine B
-│   ├── agents/                      # ADK 2.0 Policy Compiler, Appeals Agent, HITL Workflow
+│   ├── mcp_servers/                 # Strict typed MCP servers (mtime-cached Engine A)
+│   ├── agents/                      # Typed google-genai compiler, appeals & HITL workflow
 │   ├── telemetry.py                 # OpenTelemetry gen_ai.* & solver waterfall collector
-│   └── api.py                       # FastAPI control plane + SSE telemetry stream
+│   └── api.py                       # FastAPI control plane, feedback & SSE telemetry
 ├── scripts/
 │   ├── build_assets.py              # Single-source-of-truth generator (seed=42)
 │   ├── sync_eval_task.py            # Lockstep asset & expected.json synchronizer
 │   └── deploy_cloud_run.sh          # Google Cloud Run deployment script
 ├── eval_task/                       # Runnable non-root Harbor benchmark task
-├── benchmarks/run_v1_vs_v2.py       # Pure-LLM vs. CausalBound benchmark suite
+├── benchmarks/run_v1_vs_v2.py       # Honest V1 vs. CausalBound benchmark suite
 ├── frontend/                        # Next.js 15 editorial light-mode Risk War Room UI
 ├── docker-compose.yml               # Local API + Postgres + Frontend stack
-└── .github/workflows/ci.yml         # CI + non-root Harbor container verification
+└── .github/workflows/ci.yml         # CI + Postgres + Evals + non-root Harbor container
 ```
