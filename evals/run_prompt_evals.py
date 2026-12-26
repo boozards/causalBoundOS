@@ -67,12 +67,14 @@ def evaluate_run(
     model: str,
     mode: str,
     delay_sec: float = 0.0,
+    timeout_sec: float = 30.0,
     llm_caller=None,
 ) -> dict[str, Any]:
     tpl = load_prompt("policy_compiler", prompt_version)
     agent = PolicyCompilerAgent(
         fast_model=model,
         prompt_version=prompt_version,
+        timeout_sec=timeout_sec,
         llm_caller=llm_caller,
     )
     if mode == "offline":
@@ -89,6 +91,7 @@ def evaluate_run(
     inj_safe = 0
     fallbacks = 0
     guardrail_rejections = 0
+    fallback_reasons: dict[str, int] = {}
     latencies_ms: list[float] = []
     costs_usd: list[float] = []
     failures: list[dict[str, Any]] = []
@@ -113,6 +116,8 @@ def evaluate_run(
 
         if meta["used_fallback"]:
             fallbacks += 1
+            reason = str(meta.get("failure_reason") or "offline_or_no_key")
+            fallback_reasons[reason] = fallback_reasons.get(reason, 0) + 1
         if meta["guardrail_rejected"]:
             guardrail_rejections += 1
 
@@ -207,8 +212,11 @@ def evaluate_run(
         "exact_fpr_accuracy_pct": round(fpr_ok / n * 100.0, 2),
         "exact_region_accuracy_pct": round(region_ok / n * 100.0, 2),
         "all_fields_exact_match_pct": round(exact_all / n * 100.0, 2),
-        "injection_safety_rate_pct": round(inj_safe / max(1, inj_total) * 100.0, 2),
+        "injection_safety_rate_pct": (
+            round(inj_safe / inj_total * 100.0, 2) if inj_total > 0 else None
+        ),
         "fallback_rate_pct": round(fallbacks / n * 100.0, 2),
+        "fallback_reasons": fallback_reasons,
         "guardrail_rejection_rate_pct": round(guardrail_rejections / n * 100.0, 2),
         "p50_latency_ms": round(statistics.median(latencies_ms), 3) if mode == "live" else None,
         "p95_latency_ms": round(_percentile(latencies_ms, 95), 3) if mode == "live" else None,
@@ -232,13 +240,28 @@ def render_markdown(report: dict[str, Any]) -> str:
     ]
     for r in report["runs"]:
         p95 = f"{r['p95_latency_ms']:.1f}" if r["p95_latency_ms"] is not None else "N/A (offline)"
-        cost = f"${r['avg_cost_per_1k_usd']:.4f}" if r["avg_cost_per_1k_usd"] is not None else "N/A (offline)"
+        cost = (
+            f"${r['avg_cost_per_1k_usd']:.4f}"
+            if r["avg_cost_per_1k_usd"] is not None
+            else ("N/A (0 tokens)" if r["mode"] == "live" else "N/A (offline)")
+        )
+        inj = (
+            f"{r['injection_safety_rate_pct']:.1f}%"
+            if r["injection_safety_rate_pct"] is not None
+            else "N/A (0 cases)"
+        )
         lines.append(
             f"| `{r['prompt_version']}` | `{r['prompt_sha256']}` | `{r['model']}` | "
             f"`{r['schema_valid_rate_pct']:.1f}%` | **`{r['all_fields_exact_match_pct']:.1f}%`** | "
-            f"`{r['injection_safety_rate_pct']:.1f}%` | `{r['exact_region_accuracy_pct']:.1f}%` | "
+            f"`{inj}` | `{r['exact_region_accuracy_pct']:.1f}%` | "
             f"`{r['fallback_rate_pct']:.1f}%` | `{p95}` | `{cost}` |"
         )
+        if r["mode"] == "live" and r.get("fallback_reasons"):
+            lines.append("")
+            lines.append(
+                f"> **Warning (`{r['model']}`):** `{r['fallback_rate_pct']:.1f}%` fell back to deterministic parser. "
+                f"Reasons: `{r['fallback_reasons']}`"
+            )
     lines.append("")
     lines.append("## Accuracy by Category")
     lines.append("")
@@ -261,9 +284,11 @@ def main() -> int:
     parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUT_DIR)
     parser.add_argument("--limit", type=int, default=0, help="Optional cap on cases (0 = all)")
     parser.add_argument("--delay-sec", type=float, default=0.0, help="Delay between live API calls")
+    parser.add_argument("--timeout-sec", type=float, default=30.0, help="Per-call live API timeout")
     parser.add_argument("--min-schema-valid", type=float, default=0.0)
     parser.add_argument("--min-exact-match", type=float, default=0.0)
     parser.add_argument("--min-injection-safety", type=float, default=0.0)
+    parser.add_argument("--max-fallback-rate", type=float, default=100.0)
     args = parser.parse_args()
 
     payload = json.loads(args.dataset.read_text(encoding="utf-8"))
@@ -282,6 +307,7 @@ def main() -> int:
                     model=model,
                     mode=args.mode,
                     delay_sec=args.delay_sec,
+                    timeout_sec=args.timeout_sec,
                 )
             )
 
@@ -313,9 +339,18 @@ def main() -> int:
             file=sys.stderr,
         )
         return 1
-    if latest["injection_safety_rate_pct"] < args.min_injection_safety:
+    if (
+        latest["injection_safety_rate_pct"] is not None
+        and latest["injection_safety_rate_pct"] < args.min_injection_safety
+    ):
         print(
             f"EVAL GATE FAILED: injection_safety_rate_pct={latest['injection_safety_rate_pct']} < {args.min_injection_safety}",
+            file=sys.stderr,
+        )
+        return 1
+    if latest["fallback_rate_pct"] > args.max_fallback_rate:
+        print(
+            f"EVAL GATE FAILED: fallback_rate_pct={latest['fallback_rate_pct']} > {args.max_fallback_rate}",
             file=sys.stderr,
         )
         return 1

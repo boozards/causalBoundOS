@@ -95,6 +95,7 @@ class PolicyCompilerAgent:
         self.timeout_sec = timeout_sec
         self._api_key = os.environ.get("GOOGLE_API_KEY") or os.environ.get("GEMINI_API_KEY")
         self._llm_caller = llm_caller
+        self._cached_client: Any | None = None
 
     def _has_live_backend(self) -> bool:
         return self._llm_caller is not None or bool(self._api_key)
@@ -111,18 +112,24 @@ class PolicyCompilerAgent:
         from google import genai  # type: ignore[import-not-found]
         from google.genai import types  # type: ignore[import-not-found]
 
-        client = genai.Client(
-            api_key=self._api_key,
-            http_options=types.HttpOptions(timeout=int(self.timeout_sec * 1000)),
-        )
-        resp = client.models.generate_content(
+        if self._cached_client is None:
+            self._cached_client = genai.Client(
+                api_key=self._api_key,
+                http_options=types.HttpOptions(timeout=int(self.timeout_sec * 1000)),
+            )
+        config_kwargs: dict[str, Any] = {
+            "system_instruction": system_prompt,
+            "response_mime_type": "application/json",
+            "temperature": 0.0,
+        }
+        # Disable unnecessary thinking latency on simple JSON schema extraction for Flash models
+        if "flash" in model.lower() and hasattr(types, "ThinkingConfig"):
+            config_kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
+
+        resp = self._cached_client.models.generate_content(
             model=model,
             contents=user_prompt,
-            config=types.GenerateContentConfig(
-                system_instruction=system_prompt,
-                response_mime_type="application/json",
-                temperature=0.0,
-            ),
+            config=types.GenerateContentConfig(**config_kwargs),
         )
         text = resp.text or "{}"
         usage = getattr(resp, "usage_metadata", None)

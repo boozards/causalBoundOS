@@ -209,7 +209,9 @@ export function BenchmarkTelemetryLab() {
                         {run.all_fields_exact_match_pct.toFixed(1)}%
                       </td>
                       <td className="px-3 py-2.5 text-forest">
-                        {run.injection_safety_rate_pct.toFixed(1)}%
+                        {run.injection_safety_rate_pct != null
+                          ? `${run.injection_safety_rate_pct.toFixed(1)}%`
+                          : "N/A"}
                       </td>
                     </tr>
                   ))}

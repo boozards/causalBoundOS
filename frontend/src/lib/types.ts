@@ -210,7 +210,7 @@ export interface PromptEvalRun {
   num_cases: number;
   schema_valid_rate_pct: number;
   all_fields_exact_match_pct: number;
-  injection_safety_rate_pct: number;
+  injection_safety_rate_pct: number | null;
   exact_region_accuracy_pct: number;
   fallback_rate_pct: number;
   guardrail_rejection_rate_pct: number;
