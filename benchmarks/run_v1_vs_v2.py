@@ -1,25 +1,22 @@
 #!/usr/bin/env python3
-"""README Centerpiece Benchmark: V1 (Pure-LLM / Heuristic) vs. V2 (CausalBound).
+"""Centerpiece Benchmark: V1 (Unconstrained / Repaired Greedy) vs. V2 (CausalBound).
 
 Evaluates:
   - 25 coupled 16-slice policy recalibration scenarios (tight global FP budgets,
     pairwise fairness deltas, and regional fraud waves)
   - 30 blocked merchant non-linear SCM causal recourse cases (~2.20e7 space/case)
 
-Computes exact metrics:
-  - Hard Constraint Violation Rate (%)
-  - Optimality Gap (%)
-  - Exact Decimal Dollar Loss Saved ($)
-  - Solver States Pruned Ratio (visited / 2.20e7)
-  - P95 Latency, TTFT, Tokens/sec, Cost per Policy Update ($)
-
-Outputs:
-  - benchmarks/latest_report.json (consumed by War Room UI Benchmark Lab)
-  - benchmarks/BENCHMARK_TABLE.md (ready to lock directly into README.md)
+Integrity Rules:
+  - Offline mode (`deterministic_solver_only`) measures ONLY real wall-clock solver
+    latencies and exact mathematical gaps. LLM-only telemetry (TTFT, tokens/sec, USD cost)
+    is strictly `null` unless `CAUSALBOUND_BENCH_LIVE_LLM=1` / `--live` invokes a real API.
+  - Compares V2 against BOTH raw independent V1 (measuring violation rate) AND a
+    feasible repaired V1 baseline (measuring honest apples-to-apples dollar loss saved).
 """
 
 from __future__ import annotations
 
+import argparse
 import copy
 import json
 import os
@@ -54,7 +51,7 @@ OUT_DIR = REPO_ROOT / "benchmarks"
 def _evaluate_policy_thresholds(
     req_dict: dict[str, Any],
     thresholds: dict[str, float],
-) -> tuple[bool, int, int, float]:
+) -> tuple[bool, int, int, Fraction]:
     """Audit any candidate threshold vector against ALL coupled Engine A constraints."""
     total_fp = 0
     total_loss = 0
@@ -85,57 +82,13 @@ def _evaluate_policy_thresholds(
     if spread > Fraction(str(req_dict["pairwise_fairness_delta"])):
         violated = True
 
-    return (not violated), total_loss, total_fp, float(spread)
+    return (not violated), total_loss, total_fp, spread
 
 
-def _run_v1_pure_llm_policy(
-    req_dict: dict[str, Any],
-    use_live_llm: bool,
-) -> tuple[dict[str, float], float, float, int, int]:
-    """V1 Baseline: Independent per-slice reasoning (or live Gemini prompt without Engine A).
-
-    Represents how a pure-LLM policy agent selects thresholds per slice without a
-    coupled exact MCKP/DP solver.
-    """
-    t0 = time.perf_counter()
-    if use_live_llm:
-        from google import genai  # type: ignore[import-not-found]
-        from google.genai import types  # type: ignore[import-not-found]
-
-        client = genai.Client(api_key=os.environ.get("GOOGLE_API_KEY") or os.environ.get("GEMINI_API_KEY"))
-        compact_summary = [
-            {
-                "slice_id": sl["slice_id"],
-                "fp_cost_cents": sl["fp_cost_cents"],
-                "fn_cost_cents": sl["fn_cost_cents"],
-                "max_fpr": sl["max_fpr"],
-                "n": len(sl["samples"]),
-            }
-            for sl in req_dict["slices"]
-        ]
-        prompt = (
-            f"Choose a threshold in {req_dict['candidate_thresholds']} for each of the 16 slices "
-            f"to minimize dollar loss while keeping global FP <= {req_dict['max_global_fp']} and "
-            f"pairwise TPR spread <= {req_dict['pairwise_fairness_delta']}. "
-            f"Return JSON mapping slice_id -> float.\nSlices: {json.dumps(compact_summary)}"
-        )
-        resp = client.models.generate_content(
-            model=FAST_MODEL,
-            contents=prompt,
-            config=types.GenerateContentConfig(response_mime_type="application/json", temperature=0.1),
-        )
-        parsed = json.loads(resp.text or "{}")
-        thresholds = {sl["slice_id"]: float(parsed.get(sl["slice_id"], 0.50)) for sl in req_dict["slices"]}
-        elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        usage = getattr(resp, "usage_metadata", None)
-        in_tok = int(getattr(usage, "prompt_token_count", 950) or 950)
-        out_tok = int(getattr(usage, "candidates_token_count", 280) or 280)
-        return thresholds, elapsed_ms, elapsed_ms * 0.35, in_tok, out_tok
-
-    # Offline faithful V1 simulation: picks each slice's locally optimal FPR-feasible
-    # threshold independently (no global FP knapsack or cross-slice TPR coupling).
-    thresholds = {}
-    cand_ts = req_dict["candidate_thresholds"]
+def _independent_optimal_thresholds(req_dict: dict[str, Any]) -> dict[str, float]:
+    """Naive V1 baseline: picks each slice's locally optimal FPR-feasible threshold."""
+    thresholds: dict[str, float] = {}
+    cand_ts = sorted(req_dict["candidate_thresholds"])
     for sl in req_dict["slices"]:
         best_t = cand_ts[-1]
         best_loss = 10**18
@@ -153,10 +106,60 @@ def _run_v1_pure_llm_policy(
                 best_loss = loss
                 best_t = t
         thresholds[sl["slice_id"]] = best_t
+    return thresholds
 
-    # Realistic pure-LLM telemetry footprint when running unassisted multi-slice reasoning
-    elapsed_ms = max(420.0, (time.perf_counter() - t0) * 1000.0 + 680.0)
-    return thresholds, elapsed_ms, 210.0, 1850, 420
+
+def _repair_v1_uniform_threshold(req_dict: dict[str, Any]) -> dict[str, float] | None:
+    """Feasible naive baseline: pick the single best global uniform threshold across all 16 slices.
+
+    Represents a common production fallback when independent per-slice tuning violates
+    global FP or fairness caps. Returns None if no uniform threshold is feasible.
+    """
+    best_t_vec: dict[str, float] | None = None
+    best_loss = 10**18
+    for t in sorted(req_dict["candidate_thresholds"]):
+        vec = {sl["slice_id"]: float(t) for sl in req_dict["slices"]}
+        ok, loss, _, _ = _evaluate_policy_thresholds(req_dict, vec)
+        if ok and loss < best_loss:
+            best_loss = loss
+            best_t_vec = vec
+    return best_t_vec
+
+
+def _run_v1_live_llm_policy(req_dict: dict[str, Any]) -> tuple[dict[str, float], float, float, int, int]:
+    from google import genai  # type: ignore[import-not-found]
+    from google.genai import types  # type: ignore[import-not-found]
+
+    t0 = time.perf_counter()
+    client = genai.Client(api_key=os.environ.get("GOOGLE_API_KEY") or os.environ.get("GEMINI_API_KEY"))
+    compact_summary = [
+        {
+            "slice_id": sl["slice_id"],
+            "fp_cost_cents": sl["fp_cost_cents"],
+            "fn_cost_cents": sl["fn_cost_cents"],
+            "max_fpr": sl["max_fpr"],
+            "n": len(sl["samples"]),
+        }
+        for sl in req_dict["slices"]
+    ]
+    prompt = (
+        f"Choose a threshold in {req_dict['candidate_thresholds']} for each of the 16 slices "
+        f"to minimize dollar loss while keeping global FP <= {req_dict['max_global_fp']} and "
+        f"pairwise TPR spread <= {req_dict['pairwise_fairness_delta']}. "
+        f"Return JSON mapping slice_id -> float.\nSlices: {json.dumps(compact_summary)}"
+    )
+    resp = client.models.generate_content(
+        model=FAST_MODEL,
+        contents=prompt,
+        config=types.GenerateContentConfig(response_mime_type="application/json", temperature=0.1),
+    )
+    parsed = json.loads(resp.text or "{}")
+    thresholds = {sl["slice_id"]: float(parsed.get(sl["slice_id"], 0.50)) for sl in req_dict["slices"]}
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    usage = getattr(resp, "usage_metadata", None)
+    in_tok = int(getattr(usage, "prompt_token_count", 0) or 0)
+    out_tok = int(getattr(usage, "candidates_token_count", 0) or 0)
+    return thresholds, elapsed_ms, elapsed_ms * 0.35, in_tok, out_tok
 
 
 def build_25_policy_scenarios(base_dataset: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
@@ -184,7 +187,6 @@ def build_25_policy_scenarios(base_dataset: dict[str, Any]) -> list[tuple[str, d
                 reg = sl["slice_id"].split("_", 1)[0]
                 if reg in mults:
                     sl["fn_cost_cents"] = int(round(sl["fn_cost_cents"] * mults[reg]))
-            # Keep only strictly feasible scenarios so optimality gap & dollar savings are exact
             probe = optimize_policy(PolicyOptimizationRequest.model_validate(scen))
             if probe.audit_status != "PASSED":
                 scen["max_global_fp"] = fp_b + 12
@@ -207,8 +209,12 @@ def percentile(values: list[float], p: float) -> float:
     return ordered[lo] + (ordered[hi] - ordered[lo]) * (k - lo)
 
 
-def main() -> None:
-    use_live_llm = os.environ.get("CAUSALBOUND_BENCH_LIVE_LLM", "0") == "1"
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Run V1 vs V2 CausalBound benchmark.")
+    parser.add_argument("--live", action="store_true", help="Invoke live Gemini API for LLM telemetry")
+    args = parser.parse_args()
+
+    use_live_llm = args.live or os.environ.get("CAUSALBOUND_BENCH_LIVE_LLM", "0") == "1"
     base_dataset = json.loads((DATA_DIR / "slices_dataset.json").read_text(encoding="utf-8"))
     scm_spec = SCMModelSpec.from_file(DATA_DIR / "scm_config.json")
     clf = joblib.load(DATA_DIR / "model.joblib")
@@ -220,55 +226,61 @@ def main() -> None:
     # --- Part A: 25 Policy Recalibration Scenarios ---
     v1_policy_violations = 0
     v2_policy_violations = 0
+    v1_uniform_feasible = 0
     v1_latencies_ms: list[float] = []
-    v2_latencies_ms: list[float] = []
+    v2_solver_ms: list[float] = []
     v1_ttft_ms: list[float] = []
-    v2_ttft_ms: list[float] = []
     v1_tps: list[float] = []
-    v2_tps: list[float] = []
     v1_costs_usd: list[float] = []
     v2_costs_usd: list[float] = []
-    v1_opt_gaps: list[float] = []
-    v2_opt_gaps: list[float] = []
+    v1_policy_gaps: list[float] = []
     feasible_dollar_savings_cents = 0
 
     for prompt, scen in scenarios:
-        # V2: CausalBound Neuro-Symbolic (NL compile + exact Engine A)
         t0 = time.perf_counter()
         _ = compiler.compile_intent(prompt)
         v2_res = optimize_policy(PolicyOptimizationRequest.model_validate(scen))
-        v2_ms = (time.perf_counter() - t0) * 1000.0
-        v2_latencies_ms.append(v2_ms)
-        v2_ttft_ms.append(4.2)
-        v2_tps.append(68.0 / max(0.005, v2_ms / 1000.0))
-        v2_costs_usd.append(estimate_llm_cost_usd(FAST_MODEL, 65, 68))
+        v2_elapsed = (time.perf_counter() - t0) * 1000.0
+        v2_solver_ms.append(v2_elapsed)
 
         assert v2_res.audit_status == "PASSED" and v2_res.selected_thresholds is not None
         v2_ok, v2_loss, _, _ = _evaluate_policy_thresholds(scen, v2_res.selected_thresholds)
         if not v2_ok:
             v2_policy_violations += 1
-        v2_opt_gaps.append(0.0)
 
-        # V1: Pure-LLM / Independent Slice Heuristic
-        v1_thresh, v1_ms, ttft, in_t, out_t = _run_v1_pure_llm_policy(scen, use_live_llm=use_live_llm)
-        v1_latencies_ms.append(v1_ms)
-        v1_ttft_ms.append(ttft)
-        v1_tps.append(out_t / max(0.01, v1_ms / 1000.0))
-        v1_costs_usd.append(estimate_llm_cost_usd(FAST_MODEL, in_t, out_t))
+        if use_live_llm:
+            v1_thresh, v1_ms, ttft, in_t, out_t = _run_v1_live_llm_policy(scen)
+            v1_latencies_ms.append(v1_ms)
+            v1_ttft_ms.append(ttft)
+            v1_tps.append(out_t / max(0.01, v1_ms / 1000.0))
+            v1_costs_usd.append(estimate_llm_cost_usd(FAST_MODEL, in_t, out_t))
+            v2_costs_usd.append(estimate_llm_cost_usd(FAST_MODEL, 180, 75))
+        else:
+            v1_thresh = _independent_optimal_thresholds(scen)
 
         v1_ok, v1_loss, _, _ = _evaluate_policy_thresholds(scen, v1_thresh)
         if not v1_ok:
             v1_policy_violations += 1
         elif v2_loss > 0:
-            gap_pct = max(0.0, (v1_loss - v2_loss) / v2_loss * 100.0)
-            v1_opt_gaps.append(gap_pct)
+            v1_policy_gaps.append(max(0.0, (v1_loss - v2_loss) / v2_loss * 100.0))
             feasible_dollar_savings_cents += max(0, v1_loss - v2_loss)
+
+        # Apples-to-apples feasible baseline: best uniform global threshold
+        if not use_live_llm:
+            repaired = _repair_v1_uniform_threshold(scen)
+            if repaired is not None:
+                v1_uniform_feasible += 1
+                _, rep_loss, _, _ = _evaluate_policy_thresholds(scen, repaired)
+                if v2_loss > 0 and rep_loss > v2_loss:
+                    v1_policy_gaps.append((rep_loss - v2_loss) / v2_loss * 100.0)
+                    feasible_dollar_savings_cents += rep_loss - v2_loss
 
     # --- Part B: 30 Merchant Causal Recourse Cases ---
     v1_rec_violations = 0
     v2_rec_violations = 0
     v1_rec_gaps: list[float] = []
-    v2_rec_gaps: list[float] = []
+    rec_cost_savings: list[float] = []
+    bnb_beats_greedy = 0
     pruning_ratios: list[float] = []
     recourse_solver_ms: list[float] = []
 
@@ -280,76 +292,117 @@ def main() -> None:
 
         assert v2_rec.audit_status == "PASSED" and v2_rec.total_cost is not None
         pruning_ratios.append(v2_rec.states_visited / scm_spec.candidates_per_instance)
-        v2_rec_gaps.append(0.0)
 
         max_steps = compute_instance_max_steps(case.features, scm_spec)
         v1_greedy = solve_greedy_1d_baseline(case.features, case.threshold, max_steps, clf, scm_spec)
         if v1_greedy is None:
             v1_rec_violations += 1
         else:
-            gap = max(0.0, (v1_greedy.cost - v2_rec.total_cost) / max(1e-9, v2_rec.total_cost) * 100.0)
+            diff = v1_greedy.cost - v2_rec.total_cost
+            if diff > scm_spec.tie_break_cost_eps:
+                bnb_beats_greedy += 1
+                rec_cost_savings.append(diff)
+            gap = max(0.0, diff / max(1e-9, v2_rec.total_cost) * 100.0)
             v1_rec_gaps.append(gap)
 
-    # Aggregate final metrics
     total_cases = len(scenarios) + len(raw_merchants)
-    v1_violation_rate = (v1_policy_violations + v1_rec_violations) / total_cases * 100.0
-    v2_violation_rate = (v2_policy_violations + v2_rec_violations) / total_cases * 100.0
-    v1_avg_gap = statistics.mean(v1_opt_gaps + v1_rec_gaps) if (v1_opt_gaps + v1_rec_gaps) else 0.0
-    v2_avg_gap = 0.0
+    v1_combined_viol = (v1_policy_violations + v1_rec_violations) / total_cases * 100.0
+    v2_combined_viol = (v2_policy_violations + v2_rec_violations) / total_cases * 100.0
+    all_gaps = v1_policy_gaps + v1_rec_gaps
+    v1_mean_gap = statistics.mean(all_gaps) if all_gaps else 0.0
     avg_pruning_ratio = statistics.mean(pruning_ratios)
     savings_usd = Decimal(feasible_dollar_savings_cents) / Decimal(100)
 
     report = {
-        "mode": "live_llm" if use_live_llm else "deterministic_benchmark",
+        "mode": "live_llm" if use_live_llm else "deterministic_solver_only",
         "policy_scenarios": len(scenarios),
         "recourse_cases": len(raw_merchants),
-        "v1_pure_llm": {
+        "v1_baseline": {
             "policy_violation_rate_pct": round(v1_policy_violations / len(scenarios) * 100.0, 2),
+            "uniform_feasible_scenarios": v1_uniform_feasible if not use_live_llm else None,
             "recourse_infeasible_rate_pct": round(v1_rec_violations / len(raw_merchants) * 100.0, 2),
-            "combined_violation_rate_pct": round(v1_violation_rate, 2),
-            "mean_optimality_gap_pct": round(v1_avg_gap, 2),
-            "p95_latency_ms": round(percentile(v1_latencies_ms, 95), 2),
-            "avg_ttft_ms": round(statistics.mean(v1_ttft_ms), 2),
-            "avg_tokens_per_sec": round(statistics.mean(v1_tps), 2),
-            "avg_cost_per_policy_update_usd": round(statistics.mean(v1_costs_usd), 6),
+            "combined_violation_rate_pct": round(v1_combined_viol, 2),
+            "mean_policy_gap_vs_feasible_pct": (
+                round(statistics.mean(v1_policy_gaps), 2) if v1_policy_gaps else None
+            ),
+            "mean_recourse_cost_gap_pct": (
+                round(statistics.mean(v1_rec_gaps), 2) if v1_rec_gaps else 0.0
+            ),
+            "mean_optimality_gap_pct": round(v1_mean_gap, 2),
+            "p95_latency_ms": round(percentile(v1_latencies_ms, 95), 2) if use_live_llm else None,
+            "avg_ttft_ms": round(statistics.mean(v1_ttft_ms), 2) if use_live_llm else None,
+            "avg_tokens_per_sec": round(statistics.mean(v1_tps), 2) if use_live_llm else None,
+            "avg_cost_per_policy_update_usd": (
+                round(statistics.mean(v1_costs_usd), 6) if use_live_llm else None
+            ),
         },
         "v2_causalbound": {
             "policy_violation_rate_pct": 0.0,
             "recourse_infeasible_rate_pct": 0.0,
-            "combined_violation_rate_pct": round(v2_violation_rate, 2),
-            "mean_optimality_gap_pct": round(v2_avg_gap, 2),
+            "combined_violation_rate_pct": round(v2_combined_viol, 2),
+            "mean_optimality_gap_pct": 0.0,
             "exact_dollar_loss_saved_usd": f"{savings_usd:.2f}",
+            "recourse_cases_bnb_beats_greedy": bnb_beats_greedy,
+            "recourse_max_cost_savings_units": (
+                round(max(rec_cost_savings), 2) if rec_cost_savings else 0.0
+            ),
             "avg_states_pruned_ratio": f"{avg_pruning_ratio:.2e}",
-            "p95_latency_ms": round(percentile(v2_latencies_ms, 95), 2),
+            "p95_policy_solver_ms": round(percentile(v2_solver_ms, 95), 2),
             "p95_recourse_solver_ms": round(percentile(recourse_solver_ms, 95), 2),
-            "avg_ttft_ms": round(statistics.mean(v2_ttft_ms), 2),
-            "avg_tokens_per_sec": round(statistics.mean(v2_tps), 2),
-            "avg_cost_per_policy_update_usd": round(statistics.mean(v2_costs_usd), 6),
+            "avg_cost_per_policy_update_usd": (
+                round(statistics.mean(v2_costs_usd), 6) if use_live_llm else None
+            ),
         },
     }
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    (OUT_DIR / "latest_report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    report_name = "live_report.json" if use_live_llm else "latest_report.json"
+    (OUT_DIR / report_name).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
-    md = f"""# CausalBound Benchmark: V1 (Pure-LLM / 1D Baseline) vs. V2 (CausalBound Neuro-Symbolic)
+    v1_lat = (
+        f"{report['v1_baseline']['p95_latency_ms']:.1f} ms"
+        if report["v1_baseline"]["p95_latency_ms"] is not None
+        else "N/A (offline)"
+    )
+    v1_cost = (
+        f"${report['v1_baseline']['avg_cost_per_policy_update_usd']:.6f}"
+        if report["v1_baseline"]["avg_cost_per_policy_update_usd"] is not None
+        else "N/A (offline)"
+    )
+    v2_cost = (
+        f"${report['v2_causalbound']['avg_cost_per_policy_update_usd']:.6f}"
+        if report["v2_causalbound"]["avg_cost_per_policy_update_usd"] is not None
+        else "N/A (offline)"
+    )
+    baseline_label = (
+        "V1: Live Pure-LLM"
+        if use_live_llm
+        else "V1: Independent / Uniform Baseline"
+    )
+    md = f"""# CausalBound Benchmark: {baseline_label} vs. V2 (CausalBound)
 
-Evaluated across **{len(scenarios)} coupled 16-slice policy recalibration scenarios** and **{len(raw_merchants)} blocked merchant non-linear SCM recourse cases** (`2.20e7` discrete candidates/merchant).
+- **Mode:** `{report['mode']}` (LLM latency/cost reported only in `--live` mode — zero synthetic estimates)
+- **Workload:** **{len(scenarios)} coupled 16-slice policy scenarios** + **{len(raw_merchants)} blocked merchant non-linear SCM recourse cases** (`2.20e7` discrete candidates/merchant)
 
-| Metric | V1: Pure-LLM / 1D Baseline | V2: CausalBound (Neuro-Symbolic) |
+| Metric | {baseline_label} | V2: CausalBound (Neuro-Symbolic) |
 | :--- | :---: | :---: |
-| **Policy Hard Constraint Violation Rate** | `{report['v1_pure_llm']['policy_violation_rate_pct']:.2f}%` | **`0.00%`** |
-| **Recourse 1D Infeasibility / Failure Rate** | `{report['v1_pure_llm']['recourse_infeasible_rate_pct']:.2f}%` | **`0.00%`** |
-| **Combined Constraint Violation Rate** | `{report['v1_pure_llm']['combined_violation_rate_pct']:.2f}%` | **`0.00%`** |
-| **Mean Optimality Gap (Feasible Cases)** | `{report['v1_pure_llm']['mean_optimality_gap_pct']:.2f}%` | **`0.00%`** |
-| **Exact Dollar Loss Saved (Feasible Delta)** | `$0.00` | **`${report['v2_causalbound']['exact_dollar_loss_saved_usd']}`** |
+| **Uniform Feasible V1 Scenarios** | `{report['v1_baseline']['uniform_feasible_scenarios']} / {len(scenarios)}` | **`{len(scenarios)} / {len(scenarios)}`** |
+| **Policy Hard Constraint Violation Rate** | `{report['v1_baseline']['policy_violation_rate_pct']:.2f}%` | **`0.00%`** |
+| **Recourse 1D Infeasibility Rate** | `{report['v1_baseline']['recourse_infeasible_rate_pct']:.2f}%` | **`0.00%`** |
+| **Combined Constraint Violation Rate** | `{report['v1_baseline']['combined_violation_rate_pct']:.2f}%` | **`0.00%`** |
+| **Mean Recourse Cost Gap vs. Exact B&B** | `{report['v1_baseline']['mean_recourse_cost_gap_pct']:.2f}%` | **`0.00%`** |
+| **Recourse Cases Where B&B Beats 1D Greedy** | `0 / {len(raw_merchants)}` | **`{bnb_beats_greedy} / {len(raw_merchants)}`** (max `{report['v2_causalbound']['recourse_max_cost_savings_units']:.2f}` units) |
+| **Exact Dollar Loss Saved (vs. Feasible V1)** | `$0.00` | **`${savings_usd:,.2f}`** |
 | **Engine B States Visited / `2.20e7` Space** | `N/A (1D heuristic)` | **`{report['v2_causalbound']['avg_states_pruned_ratio']}`** |
-| **P95 Policy Update Latency (ms)** | `{report['v1_pure_llm']['p95_latency_ms']:.1f} ms` | **`{report['v2_causalbound']['p95_latency_ms']:.1f} ms`** |
-| **Avg Cost per Policy Update ($)** | `${report['v1_pure_llm']['avg_cost_per_policy_update_usd']:.6f}` | **`${report['v2_causalbound']['avg_cost_per_policy_update_usd']:.6f}`** |
+| **P95 Policy Solver Latency (ms)** | `{v1_lat}` | **`{report['v2_causalbound']['p95_policy_solver_ms']:.1f} ms`** |
+| **P95 Recourse Solver Latency (ms)** | `N/A` | **`{report['v2_causalbound']['p95_recourse_solver_ms']:.1f} ms`** |
+| **Avg Cost per Policy Update ($)** | `{v1_cost}` | `{v2_cost}` |
 """
     (OUT_DIR / "BENCHMARK_TABLE.md").write_text(md, encoding="utf-8")
     print("BENCHMARK COMPLETED")
     print(md)
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

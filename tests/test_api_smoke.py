@@ -118,5 +118,5 @@ def test_latest_benchmark():
     bench = get_latest_benchmark()
     assert bench["available"] is True
     assert bench["report"] is not None
-    assert "v1_pure_llm" in bench["report"]
+    assert "v1_baseline" in bench["report"]
     assert "v2_causalbound" in bench["report"]
