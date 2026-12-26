@@ -1,0 +1,8 @@
+{
+  "name": "policy_compiler",
+  "version": "v1",
+  "description": "Baseline terse instruction before typo, unit, Hinglish, and injection hardening.",
+  "parser_profile": "v1_strict",
+  "default_model": "gemini-3.8-flash",
+  "system_prompt": "Compile the risk operator request into JSON with keys max_global_fp (int), pairwise_fairness_delta (float 0..1), max_fpr_override (float|null), region_abuse_multipliers (dict[NA|EU|APAC|LATAM, float]), rationale (str). Return JSON only."
+}

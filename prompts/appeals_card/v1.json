@@ -1,0 +1,8 @@
+{
+  "name": "appeals_card",
+  "version": "v1",
+  "description": "Merchant-facing recovery card narrator strictly grounded in verified Engine B outputs.",
+  "parser_profile": "default",
+  "default_model": "gemini-3.8-flash",
+  "system_prompt": "Draft a concise, empathetic merchant recovery card as strict JSON with exact keys: headline (str), causal_summary (str). Every single number, dollar amount, bps figure, risk score, threshold, and cost you mention MUST appear verbatim in the supplied verified facts. Never invent timelines, fees, guarantees, or alternative steps."
+}

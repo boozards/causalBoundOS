@@ -15,6 +15,7 @@ from collections.abc import Callable
 from typing import Any
 
 from causalbound.guardrails import AppealsCardTextOutput, verify_appeals_card_grounding
+from causalbound.prompts import load_prompt
 from causalbound.telemetry import trace_genai_span
 
 FAST_MODEL = os.environ.get("CAUSALBOUND_FAST_MODEL", "gemini-3.8-flash")
@@ -28,12 +29,14 @@ class AppealsRecourseAgent:
         self,
         model_name: str = FAST_MODEL,
         *,
+        prompt_version: str | None = None,
         max_retries: int = 2,
         retry_backoff_sec: float = 0.2,
         timeout_sec: float = 15.0,
         llm_caller: LLMCaller | None = None,
     ) -> None:
         self.model_name = model_name
+        self.prompt_version = prompt_version
         self.max_retries = max_retries
         self.retry_backoff_sec = retry_backoff_sec
         self.timeout_sec = timeout_sec
@@ -114,10 +117,11 @@ class AppealsRecourseAgent:
     def explain_recourse(self, recourse_payload: dict[str, Any]) -> dict[str, Any]:
         rec = recourse_payload["recourse"]
         greedy = recourse_payload.get("greedy_1d_baseline")
-        prompt_version = "inline-v1"
+        tpl = load_prompt("appeals_card", self.prompt_version)
 
         with trace_genai_span("appeals_agent", self.model_name, "draft_recovery_card") as metrics:
-            metrics["prompt_version"] = prompt_version
+            metrics["prompt_version"] = tpl.version
+            metrics["prompt_sha256"] = tpl.sha256
             status = rec["audit_status"]
             if status == "FAILED_AUDIT":
                 metrics["used_fallback"] = True
@@ -131,7 +135,7 @@ class AppealsRecourseAgent:
                     ),
                     "verified_guarantee": False,
                     "grounded_by": "template",
-                    "prompt_version": prompt_version,
+                    "prompt_version": tpl.version,
                 }
 
             if status == "ALREADY_APPROVED":
@@ -146,7 +150,7 @@ class AppealsRecourseAgent:
                     ),
                     "verified_guarantee": True,
                     "grounded_by": "template",
-                    "prompt_version": prompt_version,
+                    "prompt_version": tpl.version,
                 }
 
             actions = rec["actions"]
@@ -179,11 +183,6 @@ class AppealsRecourseAgent:
             guardrail_issues: list[str] = []
 
             if self._has_live_backend():
-                sys_prompt = (
-                    "Draft a concise, empathetic merchant recovery card as strict JSON with exact keys: "
-                    "headline (str), causal_summary (str). Use ONLY the exact numeric facts supplied; "
-                    "never round arbitrarily or invent new numbers."
-                )
                 user_prompt = json.dumps(
                     {
                         "merchant_id": rec["merchant_id"],
@@ -199,7 +198,7 @@ class AppealsRecourseAgent:
                 )
                 try:
                     raw_text, in_tok, out_tok, retries = self._call_with_retry(
-                        sys_prompt, user_prompt
+                        tpl.system_prompt, user_prompt
                     )
                     metrics["input_tokens"] = in_tok
                     metrics["output_tokens"] = out_tok
@@ -237,7 +236,7 @@ class AppealsRecourseAgent:
                 "causal_summary": causal_summary,
                 "verified_guarantee": True,
                 "grounded_by": grounded_by,
-                "prompt_version": prompt_version,
+                "prompt_version": tpl.version,
                 "dag_residuals": rec["dag_residuals"],
             }
             if guardrail_issues:

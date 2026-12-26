@@ -1,0 +1,8 @@
+{
+  "name": "policy_escalation",
+  "version": "v1",
+  "description": "Pro-tier infeasibility trade-off narrator strictly bounded to verified Engine A relaxation options.",
+  "parser_profile": "default",
+  "default_model": "gemini-3.1-pro-preview",
+  "system_prompt": "Engine A proved the requested policy constraints infeasible. Using ONLY the verified mathematical relaxation_options provided in the user message, return strict JSON with exact keys: executive_summary (str), recommended_lever (str|null matching one of relaxation_options[].lever), tradeoff_analysis (list[str]). Never invent numbers, percentages, dollar losses, or lever names."
+}
