@@ -16,7 +16,17 @@ from pathlib import Path
 from pydantic import BaseModel, ConfigDict, Field
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_PROMPTS_DIR = Path(os.environ.get("CAUSALBOUND_PROMPTS_DIR", str(REPO_ROOT / "prompts")))
+def _default_prompts_dir() -> Path:
+    env_dir = os.environ.get("CAUSALBOUND_PROMPTS_DIR")
+    if env_dir:
+        return Path(env_dir)
+    repo_candidate = REPO_ROOT / "prompts"
+    if repo_candidate.is_dir():
+        return repo_candidate
+    return Path.cwd() / "prompts"
+
+
+DEFAULT_PROMPTS_DIR = _default_prompts_dir()
 
 _VERSION_ENV_MAP: dict[str, tuple[str, str]] = {
     "policy_compiler": ("CAUSALBOUND_COMPILER_PROMPT_VERSION", "v2"),

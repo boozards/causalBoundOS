@@ -5,6 +5,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     CAUSALBOUND_DATA_DIR=/app/data \
+    CAUSALBOUND_PROMPTS_DIR=/app/prompts \
+    CAUSALBOUND_PLAYBOOKS_DIR=/app/docs/playbooks \
+    CAUSALBOUND_BENCHMARK_JSON=/app/benchmarks/latest_report.json \
+    CAUSALBOUND_EVAL_JSON=/app/evals/latest_eval_report.json \
+    CAUSALBOUND_RETRIEVAL_EVAL_JSON=/app/evals/retrieval_eval_report.json \
     PORT=8080
 
 RUN groupadd --gid 1000 appuser && \
@@ -15,6 +20,9 @@ COPY pyproject.toml README.md ./
 COPY src/ ./src/
 COPY scripts/ ./scripts/
 COPY benchmarks/ ./benchmarks/
+COPY prompts/ ./prompts/
+COPY evals/ ./evals/
+COPY docs/playbooks/ ./docs/playbooks/
 
 RUN pip install --no-cache-dir ".[control-plane]" && \
     python scripts/build_assets.py && \

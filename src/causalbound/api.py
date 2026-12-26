@@ -22,6 +22,10 @@ from causalbound.telemetry import get_waterfall_exporter, init_telemetry
 
 DATA_DIR = Path(os.environ.get("CAUSALBOUND_DATA_DIR", "data"))
 BENCHMARK_REPORT_JSON = Path(os.environ.get("CAUSALBOUND_BENCHMARK_JSON", "benchmarks/latest_report.json"))
+PROMPT_EVAL_REPORT_JSON = Path(os.environ.get("CAUSALBOUND_EVAL_JSON", "evals/latest_eval_report.json"))
+RETRIEVAL_EVAL_REPORT_JSON = Path(
+    os.environ.get("CAUSALBOUND_RETRIEVAL_EVAL_JSON", "evals/retrieval_eval_report.json")
+)
 CORS_ORIGINS = [
     origin.strip()
     for origin in os.environ.get(
@@ -221,4 +225,23 @@ def get_latest_benchmark() -> dict[str, Any]:
     return {
         "available": True,
         "report": json.loads(BENCHMARK_REPORT_JSON.read_text(encoding="utf-8")),
+    }
+
+
+@app.get("/api/evals/latest")
+def get_latest_evals() -> dict[str, Any]:
+    prompt_eval = (
+        json.loads(PROMPT_EVAL_REPORT_JSON.read_text(encoding="utf-8"))
+        if PROMPT_EVAL_REPORT_JSON.is_file()
+        else None
+    )
+    retrieval_eval = (
+        json.loads(RETRIEVAL_EVAL_REPORT_JSON.read_text(encoding="utf-8"))
+        if RETRIEVAL_EVAL_REPORT_JSON.is_file()
+        else None
+    )
+    return {
+        "available": prompt_eval is not None or retrieval_eval is not None,
+        "prompt_eval": prompt_eval,
+        "retrieval_eval": retrieval_eval,
     }

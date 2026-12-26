@@ -23,6 +23,7 @@ from causalbound.mcp_servers.policy_solver_mcp import (
     solve_merchant_policy_tool,
 )
 from causalbound.mcp_servers.recourse_mcp import solve_merchant_recourse_tool
+from causalbound.retrieval import PlaybookRetriever
 from causalbound.telemetry import init_telemetry, utc_now_iso
 
 
@@ -35,11 +36,13 @@ class CausalBoundWorkflow:
         store: PolicyStore | None = None,
         compiler: PolicyCompilerAgent | None = None,
         appeals: AppealsRecourseAgent | None = None,
+        retriever: PlaybookRetriever | None = None,
     ) -> None:
         self.data_dir = data_dir
         self.store: PolicyStore = store if store is not None else build_policy_store()
         self.compiler = compiler if compiler is not None else PolicyCompilerAgent()
         self.appeals = appeals if appeals is not None else AppealsRecourseAgent()
+        self.retriever = retriever if retriever is not None else PlaybookRetriever()
 
     def propose_policy_from_prompt(
         self,
@@ -49,7 +52,20 @@ class CausalBoundWorkflow:
         tracer = init_telemetry()
         with tracer.start_as_current_span("workflow.propose_policy") as span:
             span.set_attribute("causalbound.span_category", "workflow")
-            compiled, compile_meta = self.compiler.compile_intent_with_meta(operator_prompt)
+            context_chunks = self.retriever.retrieve(
+                operator_prompt,
+                top_k=3,
+                ledger_entries=self.store.list_ledger(),
+            )
+            resolved_sources = (
+                list(cited_sources)
+                if cited_sources is not None
+                else list(dict.fromkeys(c["doc_id"] for c in context_chunks))
+            )
+            compiled, compile_meta = self.compiler.compile_intent_with_meta(
+                operator_prompt,
+                context_chunks=context_chunks,
+            )
             spec_dict = compiled.model_dump()
 
             solver_res = solve_merchant_policy_tool(
@@ -85,7 +101,7 @@ class CausalBoundWorkflow:
                 "escalation_analysis": escalation,
                 "prompt_version": compile_meta.get("prompt_version", "inline-v1"),
                 "compile_mode": compile_meta.get("compile_mode", "deterministic_fallback"),
-                "cited_sources": list(cited_sources or []),
+                "cited_sources": resolved_sources,
                 "approved_by": None,
                 "reviewer_notes": "",
                 "deployed_at_utc": None,
