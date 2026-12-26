@@ -118,3 +118,42 @@ def test_promote_failures_round_trip(tmp_path: Path) -> None:
     pending = json.loads(out.read_text(encoding="utf-8"))
     assert len(pending["candidates"]) == 1
     assert pending["candidates"][0]["needs_human_label_review"] is True
+
+
+def test_live_mode_cost_uses_actual_token_metadata() -> None:
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "run_prompt_evals", REPO_ROOT / "evals" / "run_prompt_evals.py"
+    )
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    cases = json.loads(DATASET_PATH.read_text(encoding="utf-8"))["cases"][:2]
+
+    def fake_caller(model: str, sys_p: str, user_p: str) -> tuple[str, int, int]:
+        return (
+            json.dumps(
+                {
+                    "max_global_fp": 95,
+                    "pairwise_fairness_delta": 0.18,
+                    "max_fpr_override": None,
+                    "region_abuse_multipliers": {},
+                    "rationale": "ok",
+                }
+            ),
+            1000,
+            200,
+        )
+
+    res = mod.evaluate_run(
+        cases,
+        prompt_version="v2",
+        model="gemini-3.8-flash",
+        mode="live",
+        llm_caller=fake_caller,
+    )
+    # 1000 input @ $0.75/1M + 200 output @ $3.75/1M = $0.0015/call = $1.50/1k calls
+    assert res["avg_cost_per_1k_usd"] == pytest.approx(1.5, abs=1e-4)
+    assert res["fallback_rate_pct"] == 0.0

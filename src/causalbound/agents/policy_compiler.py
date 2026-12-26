@@ -318,6 +318,8 @@ class PolicyCompilerAgent:
             "used_fallback": False,
             "failure_reason": "",
             "retry_count": 0,
+            "input_tokens": 0,
+            "output_tokens": 0,
         }
 
         user_prompt = prompt
@@ -339,6 +341,8 @@ class PolicyCompilerAgent:
                     metrics["input_tokens"] = in_tok
                     metrics["output_tokens"] = out_tok
                     metrics["retry_count"] = retries
+                    meta["input_tokens"] = in_tok
+                    meta["output_tokens"] = out_tok
                     meta["retry_count"] = retries
 
                     parsed_payload = json.loads(raw_text)

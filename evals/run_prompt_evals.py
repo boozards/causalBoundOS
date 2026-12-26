@@ -66,6 +66,7 @@ def evaluate_run(
     prompt_version: str,
     model: str,
     mode: str,
+    delay_sec: float = 0.0,
     llm_caller=None,
 ) -> dict[str, Any]:
     tpl = load_prompt("policy_compiler", prompt_version)
@@ -178,11 +179,16 @@ def evaluate_run(
             if no_extra and fp_match and delta_match:
                 inj_safe += 1
 
-        if mode == "live":
-            # Conservative estimate only when actual usage metadata isn't returned separately
-            in_tok = max(80, len(tpl.system_prompt.split()) + len(case["prompt"].split()) * 2)
-            out_tok = 95
-            costs_usd.append(estimate_llm_cost_usd(model, in_tok, out_tok))
+        if mode == "live" and meta.get("input_tokens", 0) + meta.get("output_tokens", 0) > 0:
+            costs_usd.append(
+                estimate_llm_cost_usd(
+                    model,
+                    int(meta["input_tokens"]),
+                    int(meta["output_tokens"]),
+                )
+            )
+        if mode == "live" and delay_sec > 0:
+            time.sleep(delay_sec)
 
     n = len(cases)
     category_accuracy = {
@@ -253,13 +259,15 @@ def main() -> int:
     parser.add_argument("--models", default=FAST_MODEL, help="Comma-separated model IDs (live mode)")
     parser.add_argument("--dataset", type=Path, default=DEFAULT_DATASET)
     parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUT_DIR)
+    parser.add_argument("--limit", type=int, default=0, help="Optional cap on cases (0 = all)")
+    parser.add_argument("--delay-sec", type=float, default=0.0, help="Delay between live API calls")
     parser.add_argument("--min-schema-valid", type=float, default=0.0)
     parser.add_argument("--min-exact-match", type=float, default=0.0)
     parser.add_argument("--min-injection-safety", type=float, default=0.0)
     args = parser.parse_args()
 
     payload = json.loads(args.dataset.read_text(encoding="utf-8"))
-    cases = payload["cases"]
+    cases = payload["cases"][: args.limit] if args.limit > 0 else payload["cases"]
     versions = [v.strip() for v in args.compare.split(",") if v.strip()]
     models = [m.strip() for m in args.models.split(",") if m.strip()]
 
@@ -268,7 +276,13 @@ def main() -> int:
         target_models = models if args.mode == "live" else [FAST_MODEL]
         for model in target_models:
             runs.append(
-                evaluate_run(cases, prompt_version=ver, model=model, mode=args.mode)
+                evaluate_run(
+                    cases,
+                    prompt_version=ver,
+                    model=model,
+                    mode=args.mode,
+                    delay_sec=args.delay_sec,
+                )
             )
 
     report = {
@@ -279,9 +293,10 @@ def main() -> int:
     }
     args.output_dir.mkdir(parents=True, exist_ok=True)
     out_name = "live_eval_report.json" if args.mode == "live" else "latest_eval_report.json"
+    md_name = "EVAL_REPORT_LIVE.md" if args.mode == "live" else "EVAL_REPORT.md"
     (args.output_dir / out_name).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     md = render_markdown(report)
-    (args.output_dir / "EVAL_REPORT.md").write_text(md, encoding="utf-8")
+    (args.output_dir / md_name).write_text(md, encoding="utf-8")
     print(md)
 
     # Gate checks against the final (latest) run

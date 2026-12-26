@@ -212,6 +212,7 @@ def percentile(values: list[float], p: float) -> float:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run V1 vs V2 CausalBound benchmark.")
     parser.add_argument("--live", action="store_true", help="Invoke live Gemini API for LLM telemetry")
+    parser.add_argument("--delay-sec", type=float, default=0.0, help="Delay between live API calls")
     args = parser.parse_args()
 
     use_live_llm = args.live or os.environ.get("CAUSALBOUND_BENCH_LIVE_LLM", "0") == "1"
@@ -238,7 +239,7 @@ def main() -> int:
 
     for prompt, scen in scenarios:
         t0 = time.perf_counter()
-        _ = compiler.compile_intent(prompt)
+        _, v2_meta = compiler.compile_intent_with_meta(prompt)
         v2_res = optimize_policy(PolicyOptimizationRequest.model_validate(scen))
         v2_elapsed = (time.perf_counter() - t0) * 1000.0
         v2_solver_ms.append(v2_elapsed)
@@ -253,8 +254,14 @@ def main() -> int:
             v1_latencies_ms.append(v1_ms)
             v1_ttft_ms.append(ttft)
             v1_tps.append(out_t / max(0.01, v1_ms / 1000.0))
-            v1_costs_usd.append(estimate_llm_cost_usd(FAST_MODEL, in_t, out_t))
-            v2_costs_usd.append(estimate_llm_cost_usd(FAST_MODEL, 180, 75))
+            if in_t + out_t > 0:
+                v1_costs_usd.append(estimate_llm_cost_usd(FAST_MODEL, in_t, out_t))
+            v2_in = int(v2_meta.get("input_tokens", 0))
+            v2_out = int(v2_meta.get("output_tokens", 0))
+            if v2_in + v2_out > 0:
+                v2_costs_usd.append(estimate_llm_cost_usd(FAST_MODEL, v2_in, v2_out))
+            if args.delay_sec > 0:
+                time.sleep(args.delay_sec)
         else:
             v1_thresh = _independent_optimal_thresholds(scen)
 
@@ -333,7 +340,7 @@ def main() -> int:
             "avg_ttft_ms": round(statistics.mean(v1_ttft_ms), 2) if use_live_llm else None,
             "avg_tokens_per_sec": round(statistics.mean(v1_tps), 2) if use_live_llm else None,
             "avg_cost_per_policy_update_usd": (
-                round(statistics.mean(v1_costs_usd), 6) if use_live_llm else None
+                round(statistics.mean(v1_costs_usd), 6) if use_live_llm and v1_costs_usd else None
             ),
         },
         "v2_causalbound": {
@@ -350,7 +357,7 @@ def main() -> int:
             "p95_policy_solver_ms": round(percentile(v2_solver_ms, 95), 2),
             "p95_recourse_solver_ms": round(percentile(recourse_solver_ms, 95), 2),
             "avg_cost_per_policy_update_usd": (
-                round(statistics.mean(v2_costs_usd), 6) if use_live_llm else None
+                round(statistics.mean(v2_costs_usd), 6) if use_live_llm and v2_costs_usd else None
             ),
         },
     }
@@ -398,7 +405,8 @@ def main() -> int:
 | **P95 Recourse Solver Latency (ms)** | `N/A` | **`{report['v2_causalbound']['p95_recourse_solver_ms']:.1f} ms`** |
 | **Avg Cost per Policy Update ($)** | `{v1_cost}` | `{v2_cost}` |
 """
-    (OUT_DIR / "BENCHMARK_TABLE.md").write_text(md, encoding="utf-8")
+    md_name = "BENCHMARK_TABLE_LIVE.md" if use_live_llm else "BENCHMARK_TABLE.md"
+    (OUT_DIR / md_name).write_text(md, encoding="utf-8")
     print("BENCHMARK COMPLETED")
     print(md)
     return 0
