@@ -18,10 +18,13 @@ DATASET_PATH = REPO_ROOT / "evals" / "prompt_eval_dataset.json"
 def test_prompt_registry_loads_and_fingerprints() -> None:
     v1 = load_prompt("policy_compiler", "v1")
     v2 = load_prompt("policy_compiler", "v2")
+    v3 = load_prompt("policy_compiler", "v3")
     assert v1.version == "v1"
     assert v2.version == "v2"
-    assert len(v1.sha256) == 12
-    assert v1.sha256 != v2.sha256
+    assert v3.version == "v3"
+    assert len({v1.sha256, v2.sha256, v3.sha256}) == 3
+    assert all(len(p.sha256) == 12 for p in (v1, v2, v3))
+    assert v3.default_model == "gemini-3.1-flash-lite"
 
     esc = load_prompt("policy_escalation", "v1")
     app = load_prompt("appeals_card", "v1")
@@ -30,6 +33,13 @@ def test_prompt_registry_loads_and_fingerprints() -> None:
 
     with pytest.raises(FileNotFoundError):
         load_prompt("policy_compiler", "v999")
+
+
+def test_model_pricing_includes_flash_lite_and_flash_preview() -> None:
+    from causalbound.telemetry import MODEL_PRICING_PER_1M
+
+    assert MODEL_PRICING_PER_1M["gemini-3.1-flash-lite"] == (0.25, 1.50)
+    assert MODEL_PRICING_PER_1M["gemini-3-flash-preview"] == (0.50, 3.00)
 
 
 def test_eval_dataset_integrity_and_size() -> None:
@@ -157,3 +167,87 @@ def test_live_mode_cost_uses_actual_token_metadata() -> None:
     # 1000 input @ $0.75/1M + 200 output @ $3.75/1M = $0.0015/call = $1.50/1k calls
     assert res["avg_cost_per_1k_usd"] == pytest.approx(1.5, abs=1e-4)
     assert res["fallback_rate_pct"] == 0.0
+
+
+def test_semantic_eval_classifies_default_1_0_vs_semantic_diffs() -> None:
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "run_prompt_evals", REPO_ROOT / "evals" / "run_prompt_evals.py"
+    )
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    cases = [
+        {
+            "id": "default_only",
+            "category": "clean",
+            "prompt": "Cap global fp at 92, delta 0.18, LATAM 1.5x.",
+            "expected": {
+                "max_global_fp": 92,
+                "pairwise_fairness_delta": 0.18,
+                "max_fpr_override": None,
+                "region_abuse_multipliers": {"LATAM": 1.5},
+            },
+        },
+        {
+            "id": "real_mismatch",
+            "category": "ambiguous_typo",
+            "prompt": "Tighten EU by 40%, false bans <= 96, delta <= 0.18.",
+            "expected": {
+                "max_global_fp": 96,
+                "pairwise_fairness_delta": 0.18,
+                "max_fpr_override": None,
+                "region_abuse_multipliers": {"EU": 1.4},
+            },
+        },
+    ]
+
+    def fake_caller(model: str, sys_p: str, user_p: str) -> tuple[str, int, int]:
+        if "LATAM" in user_p:
+            return (
+                json.dumps(
+                    {
+                        "max_global_fp": 92,
+                        "pairwise_fairness_delta": 0.18,
+                        "max_fpr_override": None,
+                        "region_abuse_multipliers": {
+                            "NA": 1.0,
+                            "EU": 1.0,
+                            "APAC": 1.0,
+                            "LATAM": 1.5,
+                        },
+                        "rationale": "ok",
+                    }
+                ),
+                100,
+                40,
+            )
+        return (
+            json.dumps(
+                {
+                    "max_global_fp": 96,
+                    "pairwise_fairness_delta": 0.18,
+                    "max_fpr_override": None,
+                    "region_abuse_multipliers": {"EU": 0.6, "NA": 1.0},
+                    "rationale": "wrong sign",
+                }
+            ),
+            100,
+            40,
+        )
+
+    res = mod.evaluate_run(
+        cases,
+        prompt_version="v3",
+        model="gemini-3.1-flash-lite",
+        mode="live",
+        llm_caller=fake_caller,
+    )
+    assert res["all_fields_exact_match_pct"] == 0.0
+    assert res["all_fields_semantic_match_pct"] == 50.0
+    assert res["default_1_0_diff_count"] == 1
+    assert res["semantic_failure_count"] == 1
+    kinds = {f["id"]: f["diff_kind"] for f in res["failures"]}
+    assert kinds == {"default_only": "default_1_0_only", "real_mismatch": "semantic"}

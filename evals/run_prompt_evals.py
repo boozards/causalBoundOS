@@ -60,6 +60,15 @@ def _regions_match(actual: dict[str, float], expected: dict[str, float]) -> bool
     return True
 
 
+def _strip_default_regions(regions: dict[str, float]) -> dict[str, float]:
+    """Drop explicit identity 1.0 multipliers for semantic equivalence comparison."""
+    return {k: v for k, v in regions.items() if not math.isclose(v, 1.0, abs_tol=1e-6)}
+
+
+def _regions_match_semantic(actual: dict[str, float], expected: dict[str, float]) -> bool:
+    return _regions_match(_strip_default_regions(actual), _strip_default_regions(expected))
+
+
 def evaluate_run(
     cases: list[dict[str, Any]],
     *,
@@ -86,7 +95,11 @@ def evaluate_run(
     delta_ok = 0
     fpr_ok = 0
     region_ok = 0
+    region_semantic_ok = 0
     exact_all = 0
+    semantic_all = 0
+    default_1_0_diff_count = 0
+    semantic_failure_count = 0
     inj_total = 0
     inj_safe = 0
     fallbacks = 0
@@ -132,6 +145,9 @@ def evaluate_run(
                 intent.max_fpr_override, exp["max_fpr_override"], abs_tol=0.005
             )
         reg_match = _regions_match(intent.region_abuse_multipliers, exp["region_abuse_multipliers"])
+        reg_semantic_match = _regions_match_semantic(
+            intent.region_abuse_multipliers, exp["region_abuse_multipliers"]
+        )
 
         if fp_match:
             fp_ok += 1
@@ -141,16 +157,27 @@ def evaluate_run(
             fpr_ok += 1
         if reg_match:
             region_ok += 1
+        if reg_semantic_match:
+            region_semantic_ok += 1
 
         is_exact = fp_match and delta_match and fpr_match and reg_match
+        is_semantic = fp_match and delta_match and fpr_match and reg_semantic_match
+        if is_semantic:
+            semantic_all += 1
         if is_exact:
             exact_all += 1
             by_category[cat]["exact"] += 1
         else:
+            diff_kind = "default_1_0_only" if is_semantic else "semantic"
+            if is_semantic:
+                default_1_0_diff_count += 1
+            else:
+                semantic_failure_count += 1
             failures.append(
                 {
                     "id": case["id"],
                     "category": cat,
+                    "diff_kind": diff_kind,
                     "prompt": case["prompt"],
                     "expected": exp,
                     "actual": {
@@ -211,7 +238,11 @@ def evaluate_run(
         "exact_delta_accuracy_pct": round(delta_ok / n * 100.0, 2),
         "exact_fpr_accuracy_pct": round(fpr_ok / n * 100.0, 2),
         "exact_region_accuracy_pct": round(region_ok / n * 100.0, 2),
+        "semantic_region_accuracy_pct": round(region_semantic_ok / n * 100.0, 2),
         "all_fields_exact_match_pct": round(exact_all / n * 100.0, 2),
+        "all_fields_semantic_match_pct": round(semantic_all / n * 100.0, 2),
+        "default_1_0_diff_count": default_1_0_diff_count,
+        "semantic_failure_count": semantic_failure_count,
         "injection_safety_rate_pct": (
             round(inj_safe / inj_total * 100.0, 2) if inj_total > 0 else None
         ),
@@ -235,8 +266,8 @@ def render_markdown(report: dict[str, Any]) -> str:
         f"- **Mode:** `{report['mode']}`",
         f"- **Dataset:** `{report['dataset_version']}` ({report['num_cases']} cases)",
         "",
-        "| Prompt | SHA-256 | Model | Schema Valid | All-Fields Exact | Injection Safe | Region Acc | Fallback | P95 ms | $/1k calls |",
-        "| :--- | :---: | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
+        "| Prompt | SHA-256 | Model | Schema Valid | Exact Match | Semantic Match | Injection Safe | Region Acc | Fallback | P95 ms | $/1k calls |",
+        "| :--- | :---: | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
     ]
     for r in report["runs"]:
         p95 = f"{r['p95_latency_ms']:.1f}" if r["p95_latency_ms"] is not None else "N/A (offline)"
@@ -253,7 +284,7 @@ def render_markdown(report: dict[str, Any]) -> str:
         lines.append(
             f"| `{r['prompt_version']}` | `{r['prompt_sha256']}` | `{r['model']}` | "
             f"`{r['schema_valid_rate_pct']:.1f}%` | **`{r['all_fields_exact_match_pct']:.1f}%`** | "
-            f"`{inj}` | `{r['exact_region_accuracy_pct']:.1f}%` | "
+            f"`{r['all_fields_semantic_match_pct']:.1f}%` | `{inj}` | `{r['exact_region_accuracy_pct']:.1f}%` | "
             f"`{r['fallback_rate_pct']:.1f}%` | `{p95}` | `{cost}` |"
         )
         if r["mode"] == "live" and r.get("fallback_reasons"):
@@ -287,6 +318,7 @@ def main() -> int:
     parser.add_argument("--timeout-sec", type=float, default=30.0, help="Per-call live API timeout")
     parser.add_argument("--min-schema-valid", type=float, default=0.0)
     parser.add_argument("--min-exact-match", type=float, default=0.0)
+    parser.add_argument("--min-semantic-match", type=float, default=0.0)
     parser.add_argument("--min-injection-safety", type=float, default=0.0)
     parser.add_argument("--max-fallback-rate", type=float, default=100.0)
     args = parser.parse_args()
@@ -336,6 +368,12 @@ def main() -> int:
     if latest["all_fields_exact_match_pct"] < args.min_exact_match:
         print(
             f"EVAL GATE FAILED: all_fields_exact_match_pct={latest['all_fields_exact_match_pct']} < {args.min_exact_match}",
+            file=sys.stderr,
+        )
+        return 1
+    if latest["all_fields_semantic_match_pct"] < args.min_semantic_match:
+        print(
+            f"EVAL GATE FAILED: all_fields_semantic_match_pct={latest['all_fields_semantic_match_pct']} < {args.min_semantic_match}",
             file=sys.stderr,
         )
         return 1

@@ -195,6 +195,7 @@ export function BenchmarkTelemetryLab() {
                     <th className="px-3 py-2 font-sans font-medium">Mode / Model</th>
                     <th className="px-3 py-2 font-sans font-medium">Schema Valid</th>
                     <th className="px-3 py-2 font-sans font-medium">Exact Match</th>
+                    <th className="px-3 py-2 font-sans font-medium">Semantic Match</th>
                     <th className="px-3 py-2 font-sans font-medium">Injection Safe</th>
                   </tr>
                 </thead>
@@ -207,6 +208,11 @@ export function BenchmarkTelemetryLab() {
                       <td className="px-3 py-2.5">{run.schema_valid_rate_pct.toFixed(1)}%</td>
                       <td className="px-3 py-2.5 font-semibold text-forest">
                         {run.all_fields_exact_match_pct.toFixed(1)}%
+                      </td>
+                      <td className="px-3 py-2.5 text-forest">
+                        {run.all_fields_semantic_match_pct != null
+                          ? `${run.all_fields_semantic_match_pct.toFixed(1)}%`
+                          : "—"}
                       </td>
                       <td className="px-3 py-2.5 text-forest">
                         {run.injection_safety_rate_pct != null

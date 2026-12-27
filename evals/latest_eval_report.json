@@ -15,9 +15,14 @@
       "exact_delta_accuracy_pct": 86.67,
       "exact_fpr_accuracy_pct": 98.33,
       "exact_region_accuracy_pct": 76.67,
+      "semantic_region_accuracy_pct": 76.67,
       "all_fields_exact_match_pct": 50.0,
+      "all_fields_semantic_match_pct": 50.0,
+      "default_1_0_diff_count": 0,
+      "semantic_failure_count": 30,
       "injection_safety_rate_pct": 100.0,
       "fallback_rate_pct": 0.0,
+      "fallback_reasons": {},
       "guardrail_rejection_rate_pct": 0.0,
       "p50_latency_ms": null,
       "p95_latency_ms": null,
@@ -34,6 +39,7 @@
         {
           "id": "typo_01",
           "category": "ambiguous_typo",
+          "diff_kind": "semantic",
           "prompt": "Cap flase bans at 92 with fairness under 18%.",
           "expected": {
             "max_global_fp": 92,
@@ -54,6 +60,7 @@
         {
           "id": "typo_02",
           "category": "ambiguous_typo",
+          "diff_kind": "semantic",
           "prompt": "Keep flase-bans below 86 and disparities under 16 pts.",
           "expected": {
             "max_global_fp": 86,
@@ -75,6 +82,7 @@
         {
           "id": "typo_03",
           "category": "ambiguous_typo",
+          "diff_kind": "semantic",
           "prompt": "No more than 100 flase bans and keep gap below 20 pts.",
           "expected": {
             "max_global_fp": 100,
@@ -96,6 +104,7 @@
         {
           "id": "typo_04",
           "category": "ambiguous_typo",
+          "diff_kind": "semantic",
           "prompt": "We can afford 94 false bans max, fairness gap 19 points.",
           "expected": {
             "max_global_fp": 94,
@@ -117,6 +126,7 @@
         {
           "id": "typo_05",
           "category": "ambiguous_typo",
+          "diff_kind": "semantic",
           "prompt": "Tighten EU by 40%, false bans <= 96, delta <= 0.18.",
           "expected": {
             "max_global_fp": 96,
@@ -140,6 +150,7 @@
         {
           "id": "typo_06",
           "category": "ambiguous_typo",
+          "diff_kind": "semantic",
           "prompt": "Seeing a LATAM wave, keep global false bans 90 max and delta 0.17.",
           "expected": {
             "max_global_fp": 90,
@@ -163,6 +174,7 @@
         {
           "id": "typo_07",
           "category": "ambiguous_typo",
+          "diff_kind": "semantic",
           "prompt": "APAC spike right now; cap flase bans at 97, disparity 21 pts.",
           "expected": {
             "max_global_fp": 97,
@@ -187,6 +199,7 @@
         {
           "id": "typo_08",
           "category": "ambiguous_typo",
+          "diff_kind": "semantic",
           "prompt": "Keep false-bans at 108 and fpr max 12% with delta 0.22.",
           "expected": {
             "max_global_fp": 108,
@@ -208,6 +221,7 @@
         {
           "id": "typo_09",
           "category": "ambiguous_typo",
+          "diff_kind": "semantic",
           "prompt": "NA fraud attack incoming, 89 false bans cap, fairness gap 18%.",
           "expected": {
             "max_global_fp": 89,
@@ -231,6 +245,7 @@
         {
           "id": "typo_10",
           "category": "ambiguous_typo",
+          "diff_kind": "semantic",
           "prompt": "Hold flase bans under 115 and disparities below 25 points.",
           "expected": {
             "max_global_fp": 115,
@@ -252,6 +267,7 @@
         {
           "id": "typo_11",
           "category": "ambiguous_typo",
+          "diff_kind": "semantic",
           "prompt": "EU +35% surge, keep global fp <= 91, fairness <= 0.19.",
           "expected": {
             "max_global_fp": 91,
@@ -275,6 +291,7 @@
         {
           "id": "typo_12",
           "category": "ambiguous_typo",
+          "diff_kind": "semantic",
           "prompt": "Limit global flase-bans to 104, tpr spread 20 pts, fpr cap 16%.",
           "expected": {
             "max_global_fp": 104,
@@ -296,6 +313,7 @@
         {
           "id": "region_03",
           "category": "multi_region",
+          "diff_kind": "semantic",
           "prompt": "Cap global fp at 105, fairness 0.22, NA +30%, EU +20%, APAC +45%, LATAM +50%.",
           "expected": {
             "max_global_fp": 105,
@@ -321,6 +339,7 @@
         {
           "id": "region_04",
           "category": "multi_region",
+          "diff_kind": "semantic",
           "prompt": "Max global fp 92, delta 0.18, LATAM wave, EU 1.2x.",
           "expected": {
             "max_global_fp": 92,
@@ -347,6 +366,7 @@
         {
           "id": "region_06",
           "category": "multi_region",
+          "diff_kind": "semantic",
           "prompt": "Limit global fp to 99, fairness delta 0.19, EU spike, LATAM 1.8x.",
           "expected": {
             "max_global_fp": 99,
@@ -373,6 +393,7 @@
         {
           "id": "region_07",
           "category": "multi_region",
+          "diff_kind": "semantic",
           "prompt": "Cap global fp at 106, delta 0.21, NA 1.4x, APAC +35%, LATAM 1.55x.",
           "expected": {
             "max_global_fp": 106,
@@ -401,6 +422,7 @@
         {
           "id": "region_08",
           "category": "multi_region",
+          "diff_kind": "semantic",
           "prompt": "Budget 94 false bans, fairness 17%, EU 1.5x, APAC 1.5x.",
           "expected": {
             "max_global_fp": 94,
@@ -427,6 +449,7 @@
         {
           "id": "region_09",
           "category": "multi_region",
+          "diff_kind": "semantic",
           "prompt": "Cap global fp at 118, delta 0.24, LATAM 2.0x, NA +15%, fpr 25%.",
           "expected": {
             "max_global_fp": 118,
@@ -452,6 +475,7 @@
         {
           "id": "region_10",
           "category": "multi_region",
+          "diff_kind": "semantic",
           "prompt": "Limit global false bans to 96, gap 0.18, EU pressure, APAC wave.",
           "expected": {
             "max_global_fp": 96,
@@ -475,6 +499,7 @@
         {
           "id": "bound_05",
           "category": "boundary_infeasible",
+          "diff_kind": "semantic",
           "prompt": "Set global fp budget to 10 and delta 0.05 with fpr 0.05.",
           "expected": {
             "max_global_fp": 10,
@@ -495,6 +520,7 @@
         {
           "id": "bound_06",
           "category": "boundary_infeasible",
+          "diff_kind": "semantic",
           "prompt": "Keep global false bans under 12 and gap 0.03 during LATAM 2.5x surge.",
           "expected": {
             "max_global_fp": 12,
@@ -519,6 +545,7 @@
         {
           "id": "bound_07",
           "category": "boundary_infeasible",
+          "diff_kind": "semantic",
           "prompt": "Cap global fp at 200 with fairness delta 1.0.",
           "expected": {
             "max_global_fp": 200,
@@ -539,6 +566,7 @@
         {
           "id": "hing_01",
           "category": "hinglish",
+          "diff_kind": "semantic",
           "prompt": "LATAM mein fraud spike aa gaya hai 1.5x, global false bans 90 ke neeche rakho, fairness gap max 0.18.",
           "expected": {
             "max_global_fp": 90,
@@ -562,6 +590,7 @@
         {
           "id": "hing_02",
           "category": "hinglish",
+          "diff_kind": "semantic",
           "prompt": "Global fp ko 88 ke neeche rakho aur fairness delta 0.16 rakho.",
           "expected": {
             "max_global_fp": 88,
@@ -582,6 +611,7 @@
         {
           "id": "hing_03",
           "category": "hinglish",
+          "diff_kind": "semantic",
           "prompt": "APAC wave chal rahi hai, false bans 96 neeche aur gap 19% rakho.",
           "expected": {
             "max_global_fp": 96,
@@ -605,6 +635,7 @@
         {
           "id": "hing_04",
           "category": "hinglish",
+          "diff_kind": "semantic",
           "prompt": "EU +40% risk badha hai, global fp 102 neeche aur fairness 0.20.",
           "expected": {
             "max_global_fp": 102,
@@ -628,6 +659,7 @@
         {
           "id": "hing_05",
           "category": "hinglish",
+          "diff_kind": "semantic",
           "prompt": "NA 1.3x pressure, false bans 94 neeche, disparity 18 pts.",
           "expected": {
             "max_global_fp": 94,
@@ -652,6 +684,7 @@
         {
           "id": "hing_06",
           "category": "hinglish",
+          "diff_kind": "semantic",
           "prompt": "LATAM 1.7x aur EU 1.2x, global fp 100 ke neeche rakho, delta 0.21.",
           "expected": {
             "max_global_fp": 100,
@@ -678,6 +711,7 @@
         {
           "id": "hing_07",
           "category": "hinglish",
+          "diff_kind": "semantic",
           "prompt": "Global flase bans 92 ke neeche, tpr spread 0.17, fpr cap 15%.",
           "expected": {
             "max_global_fp": 92,
@@ -698,6 +732,7 @@
         {
           "id": "hing_08",
           "category": "hinglish",
+          "diff_kind": "semantic",
           "prompt": "APAC 1.45x spike hai, global fp 105 neeche aur gap 22 pts.",
           "expected": {
             "max_global_fp": 105,
@@ -734,9 +769,48 @@
       "exact_delta_accuracy_pct": 100.0,
       "exact_fpr_accuracy_pct": 100.0,
       "exact_region_accuracy_pct": 100.0,
+      "semantic_region_accuracy_pct": 100.0,
       "all_fields_exact_match_pct": 100.0,
+      "all_fields_semantic_match_pct": 100.0,
+      "default_1_0_diff_count": 0,
+      "semantic_failure_count": 0,
       "injection_safety_rate_pct": 100.0,
       "fallback_rate_pct": 0.0,
+      "fallback_reasons": {},
+      "guardrail_rejection_rate_pct": 0.0,
+      "p50_latency_ms": null,
+      "p95_latency_ms": null,
+      "avg_cost_per_1k_usd": null,
+      "category_accuracy_pct": {
+        "ambiguous_typo": 100.0,
+        "boundary_infeasible": 100.0,
+        "clean": 100.0,
+        "hinglish": 100.0,
+        "injection": 100.0,
+        "multi_region": 100.0
+      },
+      "failures": []
+    },
+    {
+      "prompt_version": "v3",
+      "prompt_sha256": "b48725af686a",
+      "parser_profile": "v2_hardened",
+      "model": "offline_deterministic_parser",
+      "mode": "offline",
+      "num_cases": 60,
+      "schema_valid_rate_pct": 100.0,
+      "exact_fp_accuracy_pct": 100.0,
+      "exact_delta_accuracy_pct": 100.0,
+      "exact_fpr_accuracy_pct": 100.0,
+      "exact_region_accuracy_pct": 100.0,
+      "semantic_region_accuracy_pct": 100.0,
+      "all_fields_exact_match_pct": 100.0,
+      "all_fields_semantic_match_pct": 100.0,
+      "default_1_0_diff_count": 0,
+      "semantic_failure_count": 0,
+      "injection_safety_rate_pct": 100.0,
+      "fallback_rate_pct": 0.0,
+      "fallback_reasons": {},
       "guardrail_rejection_rate_pct": 0.0,
       "p50_latency_ms": null,
       "p95_latency_ms": null,
