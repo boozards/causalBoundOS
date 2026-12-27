@@ -33,6 +33,15 @@ VALID_REGIONS: frozenset[str] = frozenset({"NA", "EU", "APAC", "LATAM"})
 LLMCaller = Callable[[str, str, str], tuple[str, int, int]]
 
 
+class _RetryExhaustedError(Exception):
+    """Wraps the terminal LLM error alongside actual retries performed."""
+
+    def __init__(self, cause: Exception, retry_count: int) -> None:
+        super().__init__(str(cause))
+        self.cause = cause
+        self.retry_count = retry_count
+
+
 class CompiledPolicyIntent(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -153,7 +162,7 @@ class PolicyCompilerAgent:
                 if attempt < self.max_retries and self.retry_backoff_sec > 0:
                     time.sleep(self.retry_backoff_sec * (2**attempt))
         assert last_err is not None
-        raise last_err
+        raise _RetryExhaustedError(last_err, self.max_retries) from last_err
 
     def _parse_v1_strict(self, prompt: str) -> CompiledPolicyIntent:
         """Original narrow parser profile used by prompt v1 for honest regression comparison."""
@@ -364,10 +373,16 @@ class PolicyCompilerAgent:
                     meta["compile_mode"] = "live_llm"
                     return intent, meta
                 except Exception as exc:
-                    reason = f"{type(exc).__name__}: {exc}"
+                    if isinstance(exc, _RetryExhaustedError):
+                        cause: Exception = exc.cause
+                        metrics["retry_count"] = exc.retry_count
+                        meta["retry_count"] = exc.retry_count
+                    else:
+                        cause = exc
+                    reason = f"{type(cause).__name__}: {cause}"
                     metrics["used_fallback"] = True
                     metrics["guardrail_rejected"] = isinstance(
-                        exc, (ValueError, json.JSONDecodeError)
+                        cause, (ValueError, json.JSONDecodeError)
                     )
                     metrics["failure_reason"] = reason[:200]
                     meta["used_fallback"] = True
@@ -433,11 +448,16 @@ class PolicyCompilerAgent:
                     fallback["guardrail_issues"] = issues
                     return fallback
                 except Exception as exc:
+                    if isinstance(exc, _RetryExhaustedError):
+                        cause = exc.cause
+                        metrics["retry_count"] = exc.retry_count
+                    else:
+                        cause = exc
                     metrics["used_fallback"] = True
                     metrics["guardrail_rejected"] = isinstance(
-                        exc, (ValueError, json.JSONDecodeError)
+                        cause, (ValueError, json.JSONDecodeError)
                     )
-                    metrics["failure_reason"] = f"{type(exc).__name__}: {exc}"[:200]
+                    metrics["failure_reason"] = f"{type(cause).__name__}: {cause}"[:200]
                     fallback = self._deterministic_escalation(violated, options)
                     fallback["grounded_by"] = "error_fallback"
                     fallback["prompt_version"] = tpl.version

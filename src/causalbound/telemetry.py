@@ -26,6 +26,8 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor, SpanExporter, Sp
 # Current published per-1M-token pricing USD (input, output)
 MODEL_PRICING_PER_1M: dict[str, tuple[float, float]] = {
     "gemini-3.8-flash": (0.75, 3.75),
+    "gemini-3-flash-preview": (0.50, 3.00),
+    "gemini-3.1-flash-lite": (0.25, 1.50),
     "gemini-3.1-pro-preview": (2.00, 12.00),
 }
 

@@ -361,3 +361,57 @@ def test_workflow_hitl_lifecycle_and_infeasible_escalation() -> None:
     assert len(wf.list_ledger()) == 1
     with pytest.raises(ValueError, match="not awaiting HITL"):
         wf.resolve_hitl(prop["proposal_id"], approve=True, reviewer="lead@desk")
+
+
+def test_retry_count_recorded_accurately_on_exhausted_retries() -> None:
+    exporter = get_waterfall_exporter()
+    exporter.clear()
+
+    def always_fail(model: str, sys_p: str, user_p: str) -> tuple[str, int, int]:
+        raise RuntimeError("429 RESOURCE_EXHAUSTED")
+
+    compiler = PolicyCompilerAgent(llm_caller=always_fail, max_retries=2, retry_backoff_sec=0.0)
+    _, meta = compiler.compile_intent_with_meta("Cap global false bans at 95")
+    assert meta["retry_count"] == 2
+    assert meta["used_fallback"] is True
+    assert meta["compile_mode"] == "error_fallback"
+    assert "429 RESOURCE_EXHAUSTED" in meta["failure_reason"]
+
+    diagnosis = {
+        "status": "INFEASIBLE",
+        "violated_constraints": ["GLOBAL_FP_BUDGET_EXCEEDED"],
+        "relaxation_options": [
+            {
+                "lever": "max_global_fp",
+                "requested": 10,
+                "minimal_feasible": 25,
+                "resulting_loss_cents": 25000000,
+                "resulting_tpr_spread": 0.16,
+            }
+        ],
+    }
+    esc = compiler.negotiate_infeasibility("cap fp at 10", diagnosis)
+    assert esc["grounded_by"] == "error_fallback"
+
+    appeals = AppealsRecourseAgent(llm_caller=always_fail, max_retries=2, retry_backoff_sec=0.0)
+    card = appeals.explain_recourse(_sample_recourse_payload("PASSED"))
+    assert card["grounded_by"] == "error_fallback"
+
+    spans = exporter.recent_spans(limit=10)
+    assert len(spans) == 3
+    for sp in spans:
+        assert sp["attributes"]["causalbound.retry_count"] == 2
+        assert sp["attributes"]["causalbound.used_fallback"] is True
+
+    # JSON parse error on attempt 0 must keep retry_count == 0
+    exporter.clear()
+    bad_json_agent = PolicyCompilerAgent(
+        llm_caller=lambda m, s, u: ("not-json", 20, 5),
+        max_retries=2,
+        retry_backoff_sec=0.0,
+    )
+    _, bad_meta = bad_json_agent.compile_intent_with_meta("Cap global false bans at 95")
+    assert bad_meta["retry_count"] == 0
+    assert bad_meta["guardrail_rejected"] is True
+    bad_span = exporter.recent_spans(limit=1)[0]
+    assert bad_span["attributes"]["causalbound.retry_count"] == 0

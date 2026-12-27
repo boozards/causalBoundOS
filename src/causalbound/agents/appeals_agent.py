@@ -22,6 +22,15 @@ FAST_MODEL = os.environ.get("CAUSALBOUND_FAST_MODEL", "gemini-3.8-flash")
 LLMCaller = Callable[[str, str, str], tuple[str, int, int]]
 
 
+class _RetryExhaustedError(Exception):
+    """Wraps the terminal LLM error alongside actual retries performed."""
+
+    def __init__(self, cause: Exception, retry_count: int) -> None:
+        super().__init__(str(cause))
+        self.cause = cause
+        self.retry_count = retry_count
+
+
 class AppealsRecourseAgent:
     """Translates exact Engine B counterfactuals into grounded merchant recovery cards."""
 
@@ -85,7 +94,7 @@ class AppealsRecourseAgent:
                 if attempt < self.max_retries and self.retry_backoff_sec > 0:
                     time.sleep(self.retry_backoff_sec * (2**attempt))
         assert last_err is not None
-        raise last_err
+        raise _RetryExhaustedError(last_err, self.max_retries) from last_err
 
     @staticmethod
     def _build_template_copy(
@@ -222,10 +231,17 @@ class AppealsRecourseAgent:
                         metrics["used_fallback"] = True
                         metrics["failure_reason"] = f"ungrounded_numbers: {offending[:5]}"
                 except Exception as exc:
+                    if isinstance(exc, _RetryExhaustedError):
+                        cause: Exception = exc.cause
+                        metrics["retry_count"] = exc.retry_count
+                    else:
+                        cause = exc
                     grounded_by = "error_fallback"
                     metrics["used_fallback"] = True
-                    metrics["guardrail_rejected"] = isinstance(exc, (ValueError, json.JSONDecodeError))
-                    metrics["failure_reason"] = f"{type(exc).__name__}: {exc}"[:200]
+                    metrics["guardrail_rejected"] = isinstance(
+                        cause, (ValueError, json.JSONDecodeError)
+                    )
+                    metrics["failure_reason"] = f"{type(cause).__name__}: {cause}"[:200]
             else:
                 metrics["used_fallback"] = True
 
