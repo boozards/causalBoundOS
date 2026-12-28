@@ -73,20 +73,37 @@ For any blocked merchant ($f(\mathbf{x}) \ge t_m$), computes the globally optima
 
 ## Benchmark: V1 Baseline vs. V2 (CausalBound)
 
-Offline deterministic results (`mode: deterministic_solver_only` — **zero synthetic LLM latency or token estimates**; run with `--live` and `GOOGLE_API_KEY` for live API telemetry):
+Verified across **25 coupled 16-slice policy scenarios** + **30 blocked merchant non-linear SCM recourse cases** (`2.20e7` discrete candidates/merchant) with zero synthetic latency or token estimates.
 
-| Metric | V1: Independent / Uniform Baseline | V2: CausalBound (Neuro-Symbolic) |
+### Live Pure-LLM vs. CausalBound (`gemini-3.1-flash-lite`, `0` V1 errors, `0` V2 fallbacks)
+
+Checked in at [BENCHMARK_TABLE_LIVE.md](benchmarks/BENCHMARK_TABLE_LIVE.md) and [live_report.json](benchmarks/live_report.json):
+
+| Metric | V1: Live Pure-LLM | V2: CausalBound (Neuro-Symbolic) |
 | :--- | :---: | :---: |
-| **Uniform Feasible V1 Scenarios** | `25 / 25` | **`25 / 25`** |
-| **Policy Hard Constraint Violation Rate** | `100.00%` | **`0.00%`** |
+| **Policy Hard Constraint Violation Rate** | `100.00%` *(25 / 25 violated)* | **`0.00%`** |
 | **Recourse 1D Infeasibility Rate** | `0.00%` | **`0.00%`** |
 | **Combined Constraint Violation Rate** | `45.45%` | **`0.00%`** |
 | **Mean Recourse Cost Gap vs. Exact B&B** | `153.52%` | **`0.00%`** |
 | **Recourse Cases Where B&B Beats 1D Greedy** | `0 / 30` | **`19 / 30`** (max `261.55` units) |
-| **Exact Dollar Loss Saved (vs. Feasible V1)** | `$0.00` | **`$8,147,769.00`** |
+| **Exact Dollar Loss Saved (vs. Feasible V1)** | `$0.00` | `$0.00`\* |
 | **Engine B States Visited / `2.20e7` Space** | `N/A (1D heuristic)` | **`6.88e-06`** |
-| **P95 Policy Solver Latency (ms)** | `N/A (offline)` | **`33.3 ms`** |
-| **P95 Recourse Solver Latency (ms)** | `N/A` | **`164.8 ms`** |
+| **P95 Policy Update Latency (ms)** | `5,623.0 ms` | **`1,447.3 ms`** *(3.9x faster)* |
+| **P95 Recourse Solver Latency (ms)** | `N/A` | **`271.7 ms`** |
+| **Avg Cost per Policy Update ($)** | `$0.000600` | **`$0.000339`** *(43.5% cheaper)* |
+
+*\*Zero live pure-LLM threshold plans satisfied all coupled constraints, so no feasible live V1 rows exist for an apples-to-apples dollar-loss delta. Compare against the feasible uniform-threshold baseline below for exact savings.*
+
+### Offline Deterministic Solver Baseline (`mode: deterministic_solver_only`)
+
+| Metric | V1: Independent / Uniform Baseline | V2: CausalBound (Neuro-Symbolic) |
+| :--- | :---: | :---: |
+| **Uniform Feasible V1 Scenarios** | `25 / 25` | **`25 / 25`** |
+| **Policy Hard Constraint Violation Rate** | `100.00%` *(independent V1)* | **`0.00%`** |
+| **Exact Dollar Loss Saved (vs. Feasible Uniform V1)** | `$0.00` | **`$8,147,769.00`** |
+| **Engine B States Visited / `2.20e7` Space** | `N/A (1D heuristic)` | **`6.88e-06`** |
+| **P95 Policy Solver Latency (ms)** | `N/A (offline)` | **`30.0 ms`** |
+| **P95 Recourse Solver Latency (ms)** | `N/A` | **`195.5 ms`** |
 | **Avg Cost per Policy Update ($)** | `N/A (offline)` | `N/A (offline)` |
 
 ---
