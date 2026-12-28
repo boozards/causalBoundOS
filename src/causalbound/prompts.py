@@ -29,7 +29,7 @@ def _default_prompts_dir() -> Path:
 DEFAULT_PROMPTS_DIR = _default_prompts_dir()
 
 _VERSION_ENV_MAP: dict[str, tuple[str, str]] = {
-    "policy_compiler": ("CAUSALBOUND_COMPILER_PROMPT_VERSION", "v3"),
+    "policy_compiler": ("CAUSALBOUND_COMPILER_PROMPT_VERSION", "v4"),
     "policy_escalation": ("CAUSALBOUND_ESCALATION_PROMPT_VERSION", "v1"),
     "appeals_card": ("CAUSALBOUND_APPEALS_PROMPT_VERSION", "v1"),
 }

@@ -1,0 +1,45 @@
+{
+  "dataset_version": "1.0.0",
+  "mode": "live",
+  "num_cases": 60,
+  "runs": [
+    {
+      "prompt_version": "v4",
+      "prompt_sha256": "eab338e1852c",
+      "parser_profile": "v2_hardened",
+      "model": "gemini-3.1-flash-lite",
+      "mode": "live",
+      "num_cases": 60,
+      "schema_valid_rate_pct": 100.0,
+      "exact_fp_accuracy_pct": 100.0,
+      "exact_delta_accuracy_pct": 100.0,
+      "exact_fpr_accuracy_pct": 100.0,
+      "exact_region_accuracy_pct": 100.0,
+      "semantic_region_accuracy_pct": 100.0,
+      "all_fields_exact_match_pct": 100.0,
+      "all_fields_semantic_match_pct": 100.0,
+      "default_1_0_diff_count": 0,
+      "semantic_failure_count": 0,
+      "injection_safety_rate_pct": 100.0,
+      "fallback_rate_pct": 0.0,
+      "fallback_reasons": {},
+      "guardrail_rejection_rate_pct": 0.0,
+      "retried_call_count": 0,
+      "total_retries": 0,
+      "live_only_exact_match_pct": 100.0,
+      "live_only_semantic_match_pct": 100.0,
+      "p50_latency_ms": 748.513,
+      "p95_latency_ms": 5679.354,
+      "avg_cost_per_1k_usd": 0.3338,
+      "category_accuracy_pct": {
+        "ambiguous_typo": 100.0,
+        "boundary_infeasible": 100.0,
+        "clean": 100.0,
+        "hinglish": 100.0,
+        "injection": 100.0,
+        "multi_region": 100.0
+      },
+      "failures": []
+    }
+  ]
+}
