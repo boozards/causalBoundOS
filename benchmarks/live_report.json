@@ -1,0 +1,34 @@
+{
+  "mode": "live_llm",
+  "model": "gemini-3.1-flash-lite",
+  "policy_scenarios": 25,
+  "recourse_cases": 30,
+  "v1_baseline": {
+    "policy_violation_rate_pct": 100.0,
+    "v1_error_count": 0,
+    "uniform_feasible_scenarios": null,
+    "recourse_infeasible_rate_pct": 0.0,
+    "combined_violation_rate_pct": 45.45,
+    "mean_policy_gap_vs_feasible_pct": null,
+    "mean_recourse_cost_gap_pct": 153.52,
+    "mean_optimality_gap_pct": 153.52,
+    "p95_latency_ms": 5622.98,
+    "avg_ttft_ms": null,
+    "avg_tokens_per_sec": 186.15,
+    "avg_cost_per_policy_update_usd": 0.0006
+  },
+  "v2_causalbound": {
+    "policy_violation_rate_pct": 0.0,
+    "v2_fallback_count": 0,
+    "recourse_infeasible_rate_pct": 0.0,
+    "combined_violation_rate_pct": 0.0,
+    "mean_optimality_gap_pct": 0.0,
+    "exact_dollar_loss_saved_usd": "0.00",
+    "recourse_cases_bnb_beats_greedy": 19,
+    "recourse_max_cost_savings_units": 261.55,
+    "avg_states_pruned_ratio": "6.88e-06",
+    "p95_policy_solver_ms": 1447.31,
+    "p95_recourse_solver_ms": 271.72,
+    "avg_cost_per_policy_update_usd": 0.000339
+  }
+}
