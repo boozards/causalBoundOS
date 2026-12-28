@@ -215,7 +215,12 @@ class PostgresPolicyStore:
         import psycopg  # type: ignore[import-not-found]
         from psycopg.rows import dict_row  # type: ignore[import-not-found]
 
-        self._database_url = database_url
+        normalized_url = (
+            "postgresql://" + database_url[len("postgres://") :]
+            if database_url.startswith("postgres://")
+            else database_url
+        )
+        self._database_url = normalized_url
         self._psycopg = psycopg
         self._dict_row = dict_row
         self._init_schema()
@@ -225,7 +230,11 @@ class PostgresPolicyStore:
         return "postgres"
 
     def _connect(self):
-        return self._psycopg.connect(self._database_url, row_factory=self._dict_row)
+        return self._psycopg.connect(
+            self._database_url,
+            row_factory=self._dict_row,
+            prepare_threshold=None,
+        )
 
     def _init_schema(self) -> None:
         with self._connect() as conn:

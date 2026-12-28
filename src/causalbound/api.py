@@ -206,8 +206,9 @@ async def stream_telemetry() -> StreamingResponse:
     exporter = get_waterfall_exporter()
 
     async def event_generator():
+        max_seconds = max(1, int(os.environ.get("CAUSALBOUND_SSE_MAX_SECONDS", "120")))
         last_count = -1
-        for _ in range(120):
+        for _ in range(max_seconds):
             spans = exporter.recent_spans(limit=60)
             if len(spans) != last_count:
                 last_count = len(spans)

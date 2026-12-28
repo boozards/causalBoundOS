@@ -1,0 +1,12 @@
+.venv/
+.git/
+.github/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+eval_task/
+tests/
+frontend/node_modules/
+frontend/.next/
+.logs_verifier/

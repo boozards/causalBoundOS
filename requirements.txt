@@ -1,0 +1,13 @@
+# Slim runtime dependencies for Vercel FastAPI serverless deployment.
+# Excludes pandas (~48 MB), mcp (lazy stdio-only), pytest, and ruff to stay well under 500 MB.
+scikit-learn==1.6.1
+numpy==2.2.3
+scipy==1.15.2
+joblib==1.4.2
+pydantic==2.10.6
+fastapi==0.115.8
+uvicorn==0.34.0
+opentelemetry-api>=1.30.0
+opentelemetry-sdk>=1.30.0
+google-genai>=1.12.1
+psycopg[binary]==3.2.4
