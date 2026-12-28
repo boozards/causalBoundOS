@@ -1,9 +1,11 @@
 {
   "mode": "deterministic_solver_only",
+  "model": null,
   "policy_scenarios": 25,
   "recourse_cases": 30,
   "v1_baseline": {
     "policy_violation_rate_pct": 100.0,
+    "v1_error_count": 0,
     "uniform_feasible_scenarios": 25,
     "recourse_infeasible_rate_pct": 0.0,
     "combined_violation_rate_pct": 45.45,
@@ -17,6 +19,7 @@
   },
   "v2_causalbound": {
     "policy_violation_rate_pct": 0.0,
+    "v2_fallback_count": 0,
     "recourse_infeasible_rate_pct": 0.0,
     "combined_violation_rate_pct": 0.0,
     "mean_optimality_gap_pct": 0.0,
@@ -24,8 +27,8 @@
     "recourse_cases_bnb_beats_greedy": 19,
     "recourse_max_cost_savings_units": 261.55,
     "avg_states_pruned_ratio": "6.88e-06",
-    "p95_policy_solver_ms": 33.27,
-    "p95_recourse_solver_ms": 164.78,
+    "p95_policy_solver_ms": 30.02,
+    "p95_recourse_solver_ms": 195.54,
     "avg_cost_per_policy_update_usd": null
   }
 }

@@ -126,12 +126,16 @@ def _repair_v1_uniform_threshold(req_dict: dict[str, Any]) -> dict[str, float] |
     return best_t_vec
 
 
-def _run_v1_live_llm_policy(req_dict: dict[str, Any]) -> tuple[dict[str, float], float, float, int, int]:
-    from google import genai  # type: ignore[import-not-found]
+def _run_v1_live_llm_policy(
+    req_dict: dict[str, Any],
+    *,
+    client: Any,
+    model_name: str,
+    max_retries: int = 2,
+    retry_backoff_sec: float = 1.0,
+) -> tuple[dict[str, float] | None, float, int, int, str | None]:
     from google.genai import types  # type: ignore[import-not-found]
 
-    t0 = time.perf_counter()
-    client = genai.Client(api_key=os.environ.get("GOOGLE_API_KEY") or os.environ.get("GEMINI_API_KEY"))
     compact_summary = [
         {
             "slice_id": sl["slice_id"],
@@ -148,18 +152,40 @@ def _run_v1_live_llm_policy(req_dict: dict[str, Any]) -> tuple[dict[str, float],
         f"pairwise TPR spread <= {req_dict['pairwise_fairness_delta']}. "
         f"Return JSON mapping slice_id -> float.\nSlices: {json.dumps(compact_summary)}"
     )
-    resp = client.models.generate_content(
-        model=FAST_MODEL,
-        contents=prompt,
-        config=types.GenerateContentConfig(response_mime_type="application/json", temperature=0.1),
-    )
-    parsed = json.loads(resp.text or "{}")
-    thresholds = {sl["slice_id"]: float(parsed.get(sl["slice_id"], 0.50)) for sl in req_dict["slices"]}
+    config_kwargs: dict[str, Any] = {
+        "response_mime_type": "application/json",
+        "temperature": 0.1,
+    }
+    if "flash" in model_name.lower() and hasattr(types, "ThinkingConfig"):
+        config_kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
+
+    t0 = time.perf_counter()
+    last_err: Exception | None = None
+    for attempt in range(max_retries + 1):
+        try:
+            resp = client.models.generate_content(
+                model=model_name,
+                contents=prompt,
+                config=types.GenerateContentConfig(**config_kwargs),
+            )
+            parsed = json.loads(resp.text or "{}")
+            if not isinstance(parsed, dict):
+                raise ValueError(f"Expected JSON object, got {type(parsed).__name__}")
+            thresholds = {
+                sl["slice_id"]: float(parsed.get(sl["slice_id"], 0.50)) for sl in req_dict["slices"]
+            }
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            usage = getattr(resp, "usage_metadata", None)
+            in_tok = int(getattr(usage, "prompt_token_count", 0) or 0)
+            out_tok = int(getattr(usage, "candidates_token_count", 0) or 0)
+            return thresholds, elapsed_ms, in_tok, out_tok, None
+        except Exception as exc:
+            last_err = exc
+            if attempt < max_retries and retry_backoff_sec > 0:
+                time.sleep(retry_backoff_sec * (2**attempt))
+
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
-    usage = getattr(resp, "usage_metadata", None)
-    in_tok = int(getattr(usage, "prompt_token_count", 0) or 0)
-    out_tok = int(getattr(usage, "candidates_token_count", 0) or 0)
-    return thresholds, elapsed_ms, elapsed_ms * 0.35, in_tok, out_tok
+    return None, elapsed_ms, 0, 0, f"{type(last_err).__name__}: {last_err}"[:200]
 
 
 def build_25_policy_scenarios(base_dataset: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
@@ -212,25 +238,39 @@ def percentile(values: list[float], p: float) -> float:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run V1 vs V2 CausalBound benchmark.")
     parser.add_argument("--live", action="store_true", help="Invoke live Gemini API for LLM telemetry")
+    parser.add_argument("--model", default=FAST_MODEL, help="Model ID for live benchmark mode")
     parser.add_argument("--delay-sec", type=float, default=0.0, help="Delay between live API calls")
+    parser.add_argument("--timeout-sec", type=float, default=30.0, help="Per-call live API timeout")
     args = parser.parse_args()
 
     use_live_llm = args.live or os.environ.get("CAUSALBOUND_BENCH_LIVE_LLM", "0") == "1"
+    model_name = args.model.strip() or FAST_MODEL
     base_dataset = json.loads((DATA_DIR / "slices_dataset.json").read_text(encoding="utf-8"))
     scm_spec = SCMModelSpec.from_file(DATA_DIR / "scm_config.json")
     clf = joblib.load(DATA_DIR / "model.joblib")
     raw_merchants = json.loads((DATA_DIR / "merchant_cases.json").read_text(encoding="utf-8"))
 
     scenarios = build_25_policy_scenarios(base_dataset)
-    compiler = PolicyCompilerAgent()
+    compiler = PolicyCompilerAgent(fast_model=model_name, timeout_sec=args.timeout_sec)
+
+    live_client: Any = None
+    if use_live_llm:
+        from google import genai  # type: ignore[import-not-found]
+        from google.genai import types  # type: ignore[import-not-found]
+
+        live_client = genai.Client(
+            api_key=os.environ.get("GOOGLE_API_KEY") or os.environ.get("GEMINI_API_KEY"),
+            http_options=types.HttpOptions(timeout=int(args.timeout_sec * 1000)),
+        )
 
     # --- Part A: 25 Policy Recalibration Scenarios ---
     v1_policy_violations = 0
+    v1_error_count = 0
     v2_policy_violations = 0
+    v2_fallback_count = 0
     v1_uniform_feasible = 0
     v1_latencies_ms: list[float] = []
     v2_solver_ms: list[float] = []
-    v1_ttft_ms: list[float] = []
     v1_tps: list[float] = []
     v1_costs_usd: list[float] = []
     v2_costs_usd: list[float] = []
@@ -243,6 +283,8 @@ def main() -> int:
         v2_res = optimize_policy(PolicyOptimizationRequest.model_validate(scen))
         v2_elapsed = (time.perf_counter() - t0) * 1000.0
         v2_solver_ms.append(v2_elapsed)
+        if use_live_llm and v2_meta.get("used_fallback"):
+            v2_fallback_count += 1
 
         assert v2_res.audit_status == "PASSED" and v2_res.selected_thresholds is not None
         v2_ok, v2_loss, _, _ = _evaluate_policy_thresholds(scen, v2_res.selected_thresholds)
@@ -250,18 +292,24 @@ def main() -> int:
             v2_policy_violations += 1
 
         if use_live_llm:
-            v1_thresh, v1_ms, ttft, in_t, out_t = _run_v1_live_llm_policy(scen)
+            v1_thresh, v1_ms, in_t, out_t, v1_err = _run_v1_live_llm_policy(
+                scen, client=live_client, model_name=model_name
+            )
             v1_latencies_ms.append(v1_ms)
-            v1_ttft_ms.append(ttft)
-            v1_tps.append(out_t / max(0.01, v1_ms / 1000.0))
             if in_t + out_t > 0:
-                v1_costs_usd.append(estimate_llm_cost_usd(FAST_MODEL, in_t, out_t))
+                v1_tps.append(out_t / max(0.01, v1_ms / 1000.0))
+                v1_costs_usd.append(estimate_llm_cost_usd(model_name, in_t, out_t))
             v2_in = int(v2_meta.get("input_tokens", 0))
             v2_out = int(v2_meta.get("output_tokens", 0))
             if v2_in + v2_out > 0:
-                v2_costs_usd.append(estimate_llm_cost_usd(FAST_MODEL, v2_in, v2_out))
+                v2_costs_usd.append(estimate_llm_cost_usd(model_name, v2_in, v2_out))
             if args.delay_sec > 0:
                 time.sleep(args.delay_sec)
+            if v1_thresh is None:
+                v1_error_count += 1
+                v1_policy_violations += 1
+                print(f"V1 live error on {scen['policy_id']}: {v1_err}", file=sys.stderr)
+                continue
         else:
             v1_thresh = _independent_optimal_thresholds(scen)
 
@@ -322,10 +370,12 @@ def main() -> int:
 
     report = {
         "mode": "live_llm" if use_live_llm else "deterministic_solver_only",
+        "model": model_name if use_live_llm else None,
         "policy_scenarios": len(scenarios),
         "recourse_cases": len(raw_merchants),
         "v1_baseline": {
             "policy_violation_rate_pct": round(v1_policy_violations / len(scenarios) * 100.0, 2),
+            "v1_error_count": v1_error_count if use_live_llm else 0,
             "uniform_feasible_scenarios": v1_uniform_feasible if not use_live_llm else None,
             "recourse_infeasible_rate_pct": round(v1_rec_violations / len(raw_merchants) * 100.0, 2),
             "combined_violation_rate_pct": round(v1_combined_viol, 2),
@@ -337,14 +387,17 @@ def main() -> int:
             ),
             "mean_optimality_gap_pct": round(v1_mean_gap, 2),
             "p95_latency_ms": round(percentile(v1_latencies_ms, 95), 2) if use_live_llm else None,
-            "avg_ttft_ms": round(statistics.mean(v1_ttft_ms), 2) if use_live_llm else None,
-            "avg_tokens_per_sec": round(statistics.mean(v1_tps), 2) if use_live_llm else None,
+            "avg_ttft_ms": None,
+            "avg_tokens_per_sec": (
+                round(statistics.mean(v1_tps), 2) if use_live_llm and v1_tps else None
+            ),
             "avg_cost_per_policy_update_usd": (
                 round(statistics.mean(v1_costs_usd), 6) if use_live_llm and v1_costs_usd else None
             ),
         },
         "v2_causalbound": {
             "policy_violation_rate_pct": 0.0,
+            "v2_fallback_count": v2_fallback_count if use_live_llm else 0,
             "recourse_infeasible_rate_pct": 0.0,
             "combined_violation_rate_pct": round(v2_combined_viol, 2),
             "mean_optimality_gap_pct": 0.0,
@@ -361,6 +414,12 @@ def main() -> int:
             ),
         },
     }
+
+    if use_live_llm and v2_fallback_count > 0:
+        print(
+            f"WARNING: V2 PolicyCompiler fell back on {v2_fallback_count}/{len(scenarios)} live scenarios.",
+            file=sys.stderr,
+        )
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     report_name = "live_report.json" if use_live_llm else "latest_report.json"
@@ -389,6 +448,7 @@ def main() -> int:
     md = f"""# CausalBound Benchmark: {baseline_label} vs. V2 (CausalBound)
 
 - **Mode:** `{report['mode']}` (LLM latency/cost reported only in `--live` mode — zero synthetic estimates)
+- **Model:** `{report['model'] or 'N/A (offline)'}` | **V1 Live Errors:** `{report['v1_baseline']['v1_error_count']}` | **V2 Fallbacks:** `{report['v2_causalbound']['v2_fallback_count']}`
 - **Workload:** **{len(scenarios)} coupled 16-slice policy scenarios** + **{len(raw_merchants)} blocked merchant non-linear SCM recourse cases** (`2.20e7` discrete candidates/merchant)
 
 | Metric | {baseline_label} | V2: CausalBound (Neuro-Symbolic) |
