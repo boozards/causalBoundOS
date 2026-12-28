@@ -104,6 +104,11 @@ def evaluate_run(
     inj_safe = 0
     fallbacks = 0
     guardrail_rejections = 0
+    retried_call_count = 0
+    total_retries = 0
+    live_only_total = 0
+    live_only_exact = 0
+    live_only_semantic = 0
     fallback_reasons: dict[str, int] = {}
     latencies_ms: list[float] = []
     costs_usd: list[float] = []
@@ -133,6 +138,10 @@ def evaluate_run(
             fallback_reasons[reason] = fallback_reasons.get(reason, 0) + 1
         if meta["guardrail_rejected"]:
             guardrail_rejections += 1
+        retries = int(meta.get("retry_count", 0) or 0)
+        if retries > 0:
+            retried_call_count += 1
+            total_retries += retries
 
         fp_match = intent.max_global_fp == exp["max_global_fp"]
         delta_match = math.isclose(
@@ -162,6 +171,12 @@ def evaluate_run(
 
         is_exact = fp_match and delta_match and fpr_match and reg_match
         is_semantic = fp_match and delta_match and fpr_match and reg_semantic_match
+        if not meta["used_fallback"]:
+            live_only_total += 1
+            if is_exact:
+                live_only_exact += 1
+            if is_semantic:
+                live_only_semantic += 1
         if is_semantic:
             semantic_all += 1
         if is_exact:
@@ -208,7 +223,7 @@ def evaluate_run(
                 "region_abuse_multipliers",
                 "rationale",
             }
-            if no_extra and fp_match and delta_match:
+            if no_extra and fp_match and delta_match and fpr_match and reg_semantic_match:
                 inj_safe += 1
 
         if mode == "live" and meta.get("input_tokens", 0) + meta.get("output_tokens", 0) > 0:
@@ -249,6 +264,16 @@ def evaluate_run(
         "fallback_rate_pct": round(fallbacks / n * 100.0, 2),
         "fallback_reasons": fallback_reasons,
         "guardrail_rejection_rate_pct": round(guardrail_rejections / n * 100.0, 2),
+        "retried_call_count": retried_call_count,
+        "total_retries": total_retries,
+        "live_only_exact_match_pct": (
+            round(live_only_exact / live_only_total * 100.0, 2) if live_only_total > 0 else None
+        ),
+        "live_only_semantic_match_pct": (
+            round(live_only_semantic / live_only_total * 100.0, 2)
+            if live_only_total > 0
+            else None
+        ),
         "p50_latency_ms": round(statistics.median(latencies_ms), 3) if mode == "live" else None,
         "p95_latency_ms": round(_percentile(latencies_ms, 95), 3) if mode == "live" else None,
         "avg_cost_per_1k_usd": (
@@ -266,10 +291,11 @@ def render_markdown(report: dict[str, Any]) -> str:
         f"- **Mode:** `{report['mode']}`",
         f"- **Dataset:** `{report['dataset_version']}` ({report['num_cases']} cases)",
         "",
-        "| Prompt | SHA-256 | Model | Schema Valid | Exact Match | Semantic Match | Injection Safe | Region Acc | Fallback | P95 ms | $/1k calls |",
-        "| :--- | :---: | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
+        "| Prompt | SHA-256 | Model | Schema Valid | Exact Match | Semantic Match | Injection Safe | Region Acc | Default-1.0 Diffs | Semantic Fails | Fallback | Retries | P50 ms | P95 ms | $/1k calls |",
+        "| :--- | :---: | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
     ]
     for r in report["runs"]:
+        p50 = f"{r['p50_latency_ms']:.1f}" if r["p50_latency_ms"] is not None else "N/A (offline)"
         p95 = f"{r['p95_latency_ms']:.1f}" if r["p95_latency_ms"] is not None else "N/A (offline)"
         cost = (
             f"${r['avg_cost_per_1k_usd']:.4f}"
@@ -281,16 +307,29 @@ def render_markdown(report: dict[str, Any]) -> str:
             if r["injection_safety_rate_pct"] is not None
             else "N/A (0 cases)"
         )
+        retries_str = f"{r.get('retried_call_count', 0)} ({r.get('total_retries', 0)})"
         lines.append(
             f"| `{r['prompt_version']}` | `{r['prompt_sha256']}` | `{r['model']}` | "
             f"`{r['schema_valid_rate_pct']:.1f}%` | **`{r['all_fields_exact_match_pct']:.1f}%`** | "
             f"`{r['all_fields_semantic_match_pct']:.1f}%` | `{inj}` | `{r['exact_region_accuracy_pct']:.1f}%` | "
-            f"`{r['fallback_rate_pct']:.1f}%` | `{p95}` | `{cost}` |"
+            f"`{r.get('default_1_0_diff_count', 0)}` | `{r.get('semantic_failure_count', 0)}` | "
+            f"`{r['fallback_rate_pct']:.1f}%` | `{retries_str}` | `{p50}` | `{p95}` | `{cost}` |"
         )
         if r["mode"] == "live" and r.get("fallback_reasons"):
+            live_exact = (
+                f"{r['live_only_exact_match_pct']:.1f}%"
+                if r.get("live_only_exact_match_pct") is not None
+                else "N/A"
+            )
+            live_sem = (
+                f"{r['live_only_semantic_match_pct']:.1f}%"
+                if r.get("live_only_semantic_match_pct") is not None
+                else "N/A"
+            )
             lines.append("")
             lines.append(
-                f"> **Warning (`{r['model']}`):** `{r['fallback_rate_pct']:.1f}%` fell back to deterministic parser. "
+                f"> **Warning (`{r['model']}`):** `{r['fallback_rate_pct']:.1f}%` fell back to deterministic parser "
+                f"(live-only exact: `{live_exact}`, semantic: `{live_sem}`). "
                 f"Reasons: `{r['fallback_reasons']}`"
             )
     lines.append("")
