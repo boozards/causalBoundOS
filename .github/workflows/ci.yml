@@ -55,7 +55,7 @@ jobs:
 
       - name: Run prompt & retrieval eval regression gates
         run: |
-          python evals/run_prompt_evals.py --mode offline --compare v1,v2 --min-schema-valid 100 --min-exact-match 95 --min-injection-safety 100
+          python evals/run_prompt_evals.py --mode offline --compare v1,v2,v3,v4 --min-schema-valid 100 --min-exact-match 95 --min-injection-safety 100
           python evals/run_retrieval_evals.py --min-recall 0.90
 
       - name: Run V1 vs V2 benchmark

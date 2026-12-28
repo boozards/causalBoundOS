@@ -32,6 +32,13 @@ gcloud run deploy "${UI_SERVICE}" \
   --set-build-env-vars "NEXT_PUBLIC_API_URL=${API_URL}"
 
 UI_URL="$(gcloud run services describe "${UI_SERVICE}" --project "${PROJECT_ID}" --region "${REGION}" --format 'value(status.url)')"
-echo "3/3 DEPLOYMENT COMPLETE"
+echo "3/3 Restricting API CORS origin to deployed War Room UI..."
+gcloud run services update "${API_SERVICE}" \
+  --project "${PROJECT_ID}" \
+  --region "${REGION}" \
+  --update-env-vars "CAUSALBOUND_CORS_ORIGINS=${UI_URL}"
+
+echo "DEPLOYMENT COMPLETE"
 echo "  API URL : ${API_URL}"
 echo "  UI URL  : ${UI_URL}"
+echo "  Tip     : Bind GOOGLE_API_KEY via Secret Manager and DATABASE_URL for persistent Postgres ledger."
