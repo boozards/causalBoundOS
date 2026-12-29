@@ -188,7 +188,7 @@ docker compose up --build
 Import the repository in Vercel (root directory `.`) and set:
 - `DATABASE_URL` — your Neon or Supabase pooled `postgresql://...?sslmode=require` URL (`psycopg` runs with `prepare_threshold=None` for PgBouncer compatibility; omit for ephemeral in-memory mode)
 - `GOOGLE_API_KEY` — optional (falls back cleanly to the deterministic parser/templates when unset)
-- `NEXT_PUBLIC_API_URL` — leave empty (`""`, already baked into `vercel.json` `buildCommand`) so Next.js calls `/api/*` on the same origin
+- `NEXT_PUBLIC_API_URL` — set to empty string `""` in Vercel Environment Variables so Next.js calls `/api/*` on the same origin
 
 Note: `requirements.txt` omits `pandas`, `mcp`, `pytest`, and `ruff` to stay well under Vercel's 500 MB Python bundle limit. Live SSE waterfall spans are per-serverless-instance (`CAUSALBOUND_SSE_MAX_SECONDS=45` on Vercel), while policy proposals, the append-only ledger, and `captured_failures` persist durably in Postgres.
 
